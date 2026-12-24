@@ -1,0 +1,619 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Settings,
+  Save,
+  RefreshCw,
+  DownloadCloud,
+  HardDriveDownload,
+  HardDriveUpload,
+  FolderOpen,
+  Shield,
+  Printer,
+  Github,
+  Sun,
+  Moon,
+  UserPlus,
+  Trash2,
+  ExternalLink,
+  Edit3,
+  Power,
+  X,
+} from 'lucide-react';
+import type { AppInfo, AppSettings, UpdateStatus, UserAccount } from '../types/pos';
+import { api } from '../lib/api';
+
+interface SettingsPageProps {
+  settings: AppSettings;
+  appInfo: AppInfo | null;
+  updateStatus: UpdateStatus | null;
+  onSettingsUpdated: (s: AppSettings) => void;
+  onDataChanged: () => Promise<void>;
+  onToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
+}
+
+export const SettingsPage: React.FC<SettingsPageProps> = ({
+  settings,
+  appInfo,
+  updateStatus,
+  onSettingsUpdated,
+  onDataChanged,
+  onToast,
+}) => {
+  const [form, setForm] = useState<AppSettings>(settings);
+  const [saving, setSaving] = useState(false);
+
+  // User accounts management
+  const [users, setUsers] = useState<UserAccount[]>([]);
+  const [editingUserId, setEditingUserId] = useState<number | null>(null);
+  const [userName, setUserName] = useState('');
+  const [userPhone, setUserPhone] = useState('');
+  const [userPin, setUserPin] = useState('');
+  const [userRole, setUserRole] = useState<'admin' | 'cashier'>('cashier');
+
+  useEffect(() => {
+    setForm(settings);
+  }, [settings]);
+
+  const loadUsers = async () => {
+    try {
+      setUsers(await api.listUsers());
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    loadUsers();
+  }, []);
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const updated = await api.updateSettings(form);
+      onSettingsUpdated(updated);
+      onToast('تم حفظ إعدادات المنظومة بنجاح', 'success');
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'تعذر حفظ الإعدادات', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const resetUserForm = () => {
+    setEditingUserId(null);
+    setUserName('');
+    setUserPhone('');
+    setUserPin('');
+    setUserRole('cashier');
+  };
+
+  const handleSaveUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await api.saveUser({
+        id: editingUserId ?? undefined,
+        name: userName.trim(),
+        phone: userPhone.trim(),
+        pin: userPin.trim(),
+        role: userRole,
+        active: true,
+      });
+      resetUserForm();
+      await loadUsers();
+      onToast(editingUserId ? 'تم تحديث بيانات الحساب بنجاح' : 'تم إنشاء الحساب الجديد بنجاح', 'success');
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'تعذر حفظ الحساب', 'error');
+    }
+  };
+
+  const handleToggleUserActive = async (u: UserAccount) => {
+    try {
+      await api.saveUser({
+        id: u.id,
+        name: u.name,
+        phone: u.phone,
+        pin: u.pin || '0000',
+        role: u.role,
+        active: !u.active,
+      });
+      await loadUsers();
+      onToast(u.active ? `تم إيقاف حساب "${u.name}"` : `تم تفعيل حساب "${u.name}"`, 'info');
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'تعذر تحديث الحالة', 'error');
+    }
+  };
+
+  const handleBackup = async () => {
+    try {
+      const res = await api.backupDatabase();
+      if (res.saved) {
+        onToast('تم حفظ النسخة الاحتياطية بنجاح', 'success');
+      }
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'فشل النسخ الاحتياطي', 'error');
+    }
+  };
+
+  const handleRestore = async () => {
+    if (!window.confirm('هل أنت متأكد من استعادة نسخة احتياطية؟ سيتم استبدال البيانات الحالية وحفظ نسخة أمان تلقائية منها.')) {
+      return;
+    }
+    try {
+      const res = await api.restoreDatabase();
+      if (res.restored) {
+        await onDataChanged();
+        onToast('تمت استعادة النسخة الاحتياطية بنجاح!', 'success');
+      }
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'فشلت الاستعادة', 'error');
+    }
+  };
+
+  const handleCheckUpdates = async () => {
+    try {
+      await api.checkForUpdates();
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'تعذر فحص التحديثات', 'error');
+    }
+  };
+
+  return (
+    <div className="h-full overflow-y-auto space-y-5 pb-8 pl-1">
+      <div>
+        <h1 className="text-2xl font-black text-[#1C130E] dark:text-[#FAF6F0] flex items-center gap-2">
+          <Settings className="w-6 h-6 text-[#C87D2F]" />
+          <span>الإعدادات، حسابات العمال، وتحديثات GitHub</span>
+        </h1>
+        <p className="text-sm text-[#5C3418] dark:text-[#D3B08A]">
+          تحكم كامل في بيانات كافي الخط، حسابات العمال والمدير، الفواتير، النسخ الاحتياطي، والتحديث التلقائي
+        </p>
+      </div>
+
+      {/* USERS & WORKERS MANAGEMENT (TOP PRIORITY FOR OWNER) */}
+      <div className="p-5 rounded-2xl bg-white dark:bg-[#231812] border-2 border-[#C87D2F]/50 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-black text-lg flex items-center gap-2">
+              <Shield className="w-5 h-5 text-[#C87D2F]" />
+              <span>إدارة حسابات العمال وصاحب القهوة (رقم الهاتف والرمز السري)</span>
+            </h2>
+            <p className="text-xs text-[#5C3418] dark:text-[#D3B08A]">
+              تسجيل الدخول إجباري قبل البيع — حسابات العمال ترى شاشة الكاشير فقط، وحساب المدير يرى تقفيلة اليوم وكامل المنظومة.
+            </p>
+          </div>
+          {editingUserId && (
+            <button
+              type="button"
+              onClick={resetUserForm}
+              className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold bg-gray-100 dark:bg-[#2D1D14]"
+            >
+              <X className="w-3.5 h-3.5" /> إلغاء التعديل
+            </button>
+          )}
+        </div>
+
+        {/* Add / Edit User Form */}
+        <form
+          onSubmit={handleSaveUser}
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 p-3.5 rounded-xl bg-[#FAF6F0] dark:bg-[#1A110C] border border-[#E5D1B8] dark:border-[#3D2B20]"
+        >
+          <input
+            type="text"
+            value={userName}
+            onChange={(e) => setUserName(e.target.value)}
+            placeholder="الاسم الكامل *"
+            className="px-3 py-2 rounded-xl text-xs font-bold bg-white dark:bg-[#231812] border border-[#D3B08A] dark:border-[#4A3528]"
+          />
+          <input
+            type="tel"
+            value={userPhone}
+            onChange={(e) => setUserPhone(e.target.value)}
+            placeholder="رقم الهاتف (091XXXXXXX) *"
+            dir="ltr"
+            className="px-3 py-2 rounded-xl text-xs font-extrabold text-right font-mono bg-white dark:bg-[#231812] border border-[#D3B08A] dark:border-[#4A3528]"
+          />
+          <input
+            type="text"
+            value={userPin}
+            onChange={(e) => setUserPin(e.target.value)}
+            placeholder="الرمز السري (4 أرقام+) *"
+            dir="ltr"
+            className="px-3 py-2 rounded-xl text-xs font-extrabold text-right font-mono bg-white dark:bg-[#231812] border border-[#D3B08A] dark:border-[#4A3528]"
+          />
+          <select
+            value={userRole}
+            onChange={(e) => setUserRole(e.target.value as 'admin' | 'cashier')}
+            className="px-3 py-2 rounded-xl text-xs font-extrabold bg-white dark:bg-[#231812] border border-[#D3B08A] dark:border-[#4A3528]"
+          >
+            <option value="cashier">👤 عامل كاشير (بيع فقط)</option>
+            <option value="admin">👑 مدير / صاحب القهوة (كامل الصلاحيات)</option>
+          </select>
+          <button
+            type="submit"
+            className="flex items-center justify-center gap-1.5 py-2 px-4 rounded-xl text-xs font-black bg-[#C87D2F] hover:bg-[#B06620] text-white shadow transition"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>{editingUserId ? 'حفظ التعديل' : 'إنشاء حساب'}</span>
+          </button>
+        </form>
+
+        {/* Registered Users Table */}
+        <div className="overflow-x-auto rounded-xl border border-[#E5D1B8] dark:border-[#3D2B20]">
+          <table className="w-full text-right text-xs border-collapse">
+            <thead className="bg-[#2D1D14] text-white">
+              <tr>
+                <th className="py-2.5 px-3">الاسم</th>
+                <th className="py-2.5 px-3">رقم الهاتف</th>
+                <th className="py-2.5 px-3">الرمز السري</th>
+                <th className="py-2.5 px-3">الصلاحية</th>
+                <th className="py-2.5 px-3">الحالة</th>
+                <th className="py-2.5 px-3 text-center">إجراءات</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#F2E8DA] dark:divide-[#34241A]">
+              {users.map((u) => (
+                <tr key={u.id} className={!u.active ? 'opacity-55' : ''}>
+                  <td className="py-2.5 px-3 font-extrabold">{u.name}</td>
+                  <td className="py-2.5 px-3 font-mono font-bold" dir="ltr" style={{ textAlign: 'right' }}>
+                    {u.phone || '-'}
+                  </td>
+                  <td className="py-2.5 px-3 font-mono font-black text-[#B06620] dark:text-[#F4B860]">
+                    {u.pin}
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <span
+                      className={`px-2 py-0.5 rounded-full font-extrabold ${
+                        u.role === 'admin'
+                          ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300'
+                          : 'bg-sky-100 text-sky-900 dark:bg-sky-950/60 dark:text-sky-300'
+                      }`}
+                    >
+                      {u.role === 'admin' ? '👑 مدير (كامل)' : '👤 عامل (بيع فقط)'}
+                    </span>
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <span
+                      className={`px-2 py-0.5 rounded-full font-bold ${
+                        u.active
+                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                          : 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300'
+                      }`}
+                    >
+                      {u.active ? 'نشط' : 'موقوف'}
+                    </span>
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <div className="flex items-center justify-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingUserId(u.id);
+                          setUserName(u.name);
+                          setUserPhone(u.phone);
+                          setUserPin(u.pin || '');
+                          setUserRole(u.role);
+                        }}
+                        className="p-1.5 rounded-lg bg-[#FAF6F0] dark:bg-[#2D1D14] hover:bg-[#C87D2F] hover:text-white transition"
+                        title="تعديل بيانات الحساب / تغيير الرمز"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleUserActive(u)}
+                        className={`p-1.5 rounded-lg transition ${
+                          u.active
+                            ? 'bg-amber-50 text-amber-700 hover:bg-amber-600 hover:text-white'
+                            : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white'
+                        }`}
+                        title={u.active ? 'إيقاف الحساب مؤقتاً' : 'إعادة تفعيل الحساب'}
+                      >
+                        <Power className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!window.confirm(`حذف حساب "${u.name}" نهائياً؟`)) return;
+                          try {
+                            await api.deleteUser(u.id);
+                            await loadUsers();
+                            onToast('تم حذف الحساب', 'info');
+                          } catch (err: unknown) {
+                            onToast(err instanceof Error ? err.message : 'تعذر الحذف', 'error');
+                          }
+                        }}
+                        className="p-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 text-red-600 hover:bg-red-600 hover:text-white transition"
+                        title="حذف الحساب"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* GitHub Auto-Update Card */}
+      <div className="p-5 rounded-2xl bg-gradient-to-l from-[#2D1D14] to-[#1C130E] text-white border border-[#4A3528] shadow-lg space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-12 h-12 rounded-2xl bg-[#C87D2F]/20 border border-[#C87D2F]/40 flex items-center justify-center">
+              <Github className="w-6 h-6 text-[#F4B860]" />
+            </div>
+            <div>
+              <h2 className="text-lg font-black">مركز التحديث التلقائي عبر GitHub</h2>
+              <p className="text-xs text-[#E5D1B8]">
+                الإصدار الحالي المثبّت: <strong className="text-[#F4B860]">v{appInfo?.version || '1.1.0'}</strong> • المستودع:{' '}
+                <span className="font-mono text-xs">{form.github_owner}/{form.github_repo}</span>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {updateStatus?.state === 'downloaded' ? (
+              <button
+                type="button"
+                onClick={() => api.quitAndInstallUpdate()}
+                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-sm shadow-lg animate-pulse"
+              >
+                <DownloadCloud className="w-4 h-4" />
+                <span>تثبيت التحديث v{updateStatus.availableVersion} وإعادة التشغيل</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={updateStatus?.state === 'checking' || updateStatus?.state === 'downloading'}
+                onClick={handleCheckUpdates}
+                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#C87D2F] hover:bg-[#B06620] text-white font-extrabold text-sm shadow transition disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`w-4 h-4 ${
+                    updateStatus?.state === 'checking' || updateStatus?.state === 'downloading' ? 'animate-spin' : ''
+                  }`}
+                />
+                <span>فحص التحديثات الآن</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => api.openExternalUrl(`https://github.com/${form.github_owner}/${form.github_repo}/releases`)}
+              className="p-2.5 rounded-xl bg-white/10 hover:bg-white/20 transition"
+              title="فتح صفحة الإصدارات على GitHub"
+            >
+              <ExternalLink className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {updateStatus?.message && (
+          <div className="p-3 rounded-xl bg-black/30 border border-white/10 text-xs font-bold text-[#FAF6F0] space-y-2">
+            <div>{updateStatus.message}</div>
+            {updateStatus.state === 'downloading' && typeof updateStatus.progress === 'number' && (
+              <div className="w-full h-2.5 rounded-full bg-white/15 overflow-hidden">
+                <div
+                  className="h-full bg-[#F4B860] transition-all"
+                  style={{ width: `${updateStatus.progress}%` }}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+          <div>
+            <label className="block text-xs font-bold text-[#E5D1B8] mb-1">اسم حساب GitHub (Owner)</label>
+            <input
+              type="text"
+              value={form.github_owner}
+              onChange={(e) => setForm({ ...form, github_owner: e.target.value })}
+              className="w-full px-3 py-2 rounded-xl bg-black/30 border border-white/15 text-sm font-mono text-white"
+              dir="ltr"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-[#E5D1B8] mb-1">اسم المستودع (Repository)</label>
+            <input
+              type="text"
+              value={form.github_repo}
+              onChange={(e) => setForm({ ...form, github_repo: e.target.value })}
+              className="w-full px-3 py-2 rounded-xl bg-black/30 border border-white/15 text-sm font-mono text-white"
+              dir="ltr"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Main Café & Printer Settings Form */}
+      <form onSubmit={handleSaveSettings} className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="p-5 rounded-2xl bg-white dark:bg-[#231812] border border-[#E5D1B8] dark:border-[#3D2B20] space-y-3.5">
+          <h3 className="font-black text-base">بيانات الكافي والمظهر</h3>
+
+          <div>
+            <label className="block text-xs font-bold mb-1">اسم الكافي (يظهر في الفواتير والواجهة)</label>
+            <input
+              type="text"
+              value={form.cafe_name}
+              onChange={(e) => setForm({ ...form, cafe_name: e.target.value })}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF6F0] dark:bg-[#1A110C] border border-[#D3B08A] dark:border-[#4A3528] text-sm font-extrabold"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold mb-1">رقم الهاتف</label>
+              <input
+                type="text"
+                value={form.cafe_phone}
+                onChange={(e) => setForm({ ...form, cafe_phone: e.target.value })}
+                placeholder="091-XXXXXXX"
+                className="w-full px-3 py-2 rounded-xl bg-[#FAF6F0] dark:bg-[#1A110C] border border-[#D3B08A] dark:border-[#4A3528] text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold mb-1">العملة</label>
+              <input
+                type="text"
+                value={form.currency}
+                onChange={(e) => setForm({ ...form, currency: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-[#FAF6F0] dark:bg-[#1A110C] border border-[#D3B08A] dark:border-[#4A3528] text-sm font-bold"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold mb-1">العنوان (اختياري — يظهر على الفاتورة)</label>
+            <input
+              type="text"
+              value={form.cafe_address}
+              onChange={(e) => setForm({ ...form, cafe_address: e.target.value })}
+              placeholder="مثال: طرابلس / بنغازي — شارع..."
+              className="w-full px-3 py-2 rounded-xl bg-[#FAF6F0] dark:bg-[#1A110C] border border-[#D3B08A] dark:border-[#4A3528] text-sm"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold mb-1">عبارة أسفل الفاتورة</label>
+            <input
+              type="text"
+              value={form.receipt_footer}
+              onChange={(e) => setForm({ ...form, receipt_footer: e.target.value })}
+              className="w-full px-3 py-2 rounded-xl bg-[#FAF6F0] dark:bg-[#1A110C] border border-[#D3B08A] dark:border-[#4A3528] text-sm"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 pt-1">
+            <div>
+              <label className="block text-xs font-bold mb-1">عدد طاولات الكافي</label>
+              <input
+                type="number"
+                min="1"
+                max="60"
+                value={form.tables_count}
+                onChange={(e) => setForm({ ...form, tables_count: Number(e.target.value || 12) })}
+                className="w-full px-3 py-2 rounded-xl bg-[#FAF6F0] dark:bg-[#1A110C] border border-[#D3B08A] dark:border-[#4A3528] text-sm font-bold tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold mb-1">مظهر المنظومة</label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setForm({ ...form, theme: 'light' })}
+                  className={`flex items-center justify-center gap-1 py-2 rounded-xl text-xs font-bold border ${
+                    form.theme === 'light' ? 'bg-[#C87D2F] text-white border-[#C87D2F]' : 'border-[#D3B08A]'
+                  }`}
+                >
+                  <Sun className="w-3.5 h-3.5" /> فاتح
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setForm({ ...form, theme: 'dark' })}
+                  className={`flex items-center justify-center gap-1 py-2 rounded-xl text-xs font-bold border ${
+                    form.theme === 'dark' ? 'bg-[#2D1D14] text-white border-[#C87D2F]' : 'border-[#D3B08A]'
+                  }`}
+                >
+                  <Moon className="w-3.5 h-3.5" /> داكن
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Printer & Backup */}
+        <div className="p-5 rounded-2xl bg-white dark:bg-[#231812] border border-[#E5D1B8] dark:border-[#3D2B20] space-y-4">
+          <h3 className="font-black text-base flex items-center gap-2">
+            <Printer className="w-4 h-4 text-[#C87D2F]" /> إعدادات الطباعة والنسخ الاحتياطي
+          </h3>
+
+          <div>
+            <label className="block text-xs font-bold mb-1.5">مقاس ورق طابعة الكاشير الحرارية</label>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setForm({ ...form, receipt_width: '80mm' })}
+                className={`py-2.5 rounded-xl text-xs font-extrabold border ${
+                  form.receipt_width === '80mm' ? 'bg-[#2D1D14] text-white border-[#2D1D14] dark:bg-[#C87D2F]' : 'border-[#D3B08A]'
+                }`}
+              >
+                80mm (الأكثر شيوعاً)
+              </button>
+              <button
+                type="button"
+                onClick={() => setForm({ ...form, receipt_width: '58mm' })}
+                className={`py-2.5 rounded-xl text-xs font-extrabold border ${
+                  form.receipt_width === '58mm' ? 'bg-[#2D1D14] text-white border-[#2D1D14] dark:bg-[#C87D2F]' : 'border-[#D3B08A]'
+                }`}
+              >
+                58mm (صغير)
+              </button>
+            </div>
+          </div>
+
+          <label className="flex items-center justify-between p-3 rounded-xl bg-[#FAF6F0] dark:bg-[#1A110C] cursor-pointer">
+            <span className="text-xs font-bold">طباعة الفاتورة تلقائياً عند كل عملية بيع</span>
+            <input
+              type="checkbox"
+              checked={form.auto_print_receipt}
+              onChange={(e) => setForm({ ...form, auto_print_receipt: e.target.checked })}
+              className="w-5 h-5 accent-[#C87D2F]"
+            />
+          </label>
+
+          <label className="flex items-center justify-between p-3 rounded-xl bg-[#FAF6F0] dark:bg-[#1A110C] cursor-pointer">
+            <span className="text-xs font-bold">طباعة تذكرة الباريستا / المطبخ تلقائياً عند البيع</span>
+            <input
+              type="checkbox"
+              checked={form.auto_print_kitchen}
+              onChange={(e) => setForm({ ...form, auto_print_kitchen: e.target.checked })}
+              className="w-5 h-5 accent-[#C87D2F]"
+            />
+          </label>
+
+          <button
+            type="submit"
+            disabled={saving}
+            className="w-full flex items-center justify-center gap-2 py-3 rounded-xl bg-[#C87D2F] hover:bg-[#B06620] text-white font-black text-sm shadow-lg transition"
+          >
+            <Save className="w-4 h-4" />
+            <span>{saving ? 'جاري الحفظ...' : 'حفظ جميع الإعدادات'}</span>
+          </button>
+
+          <div className="pt-2 border-t border-[#E5D1B8] dark:border-[#3D2B20] space-y-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={handleBackup}
+                className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold"
+              >
+                <HardDriveDownload className="w-4 h-4" /> نسخة احتياطية
+              </button>
+              <button
+                type="button"
+                onClick={handleRestore}
+                className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold"
+              >
+                <HardDriveUpload className="w-4 h-4" /> استعادة نسخة
+              </button>
+              <button
+                type="button"
+                onClick={() => api.openBackupsFolder()}
+                className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-[#FAF6F0] dark:bg-[#1A110C] border border-[#D3B08A] text-xs font-extrabold"
+              >
+                <FolderOpen className="w-4 h-4" /> مجلد النسخ
+              </button>
+            </div>
+            {appInfo && (
+              <div className="text-[11px] font-mono opacity-65 truncate" dir="ltr" title={appInfo.dbPath}>
+                DB: {appInfo.dbPath}
+              </div>
+            )}
+          </div>
+        </div>
+      </form>
+    </div>
+  );
+};

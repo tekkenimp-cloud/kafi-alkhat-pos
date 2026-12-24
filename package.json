@@ -1,0 +1,97 @@
+{
+  "name": "kafi-alkhat-pos",
+  "version": "1.1.0",
+  "description": "منظومة مبيعات وإدارة كافي الخط — كاشير، تقفيلة اليوم، حساب الأرباح والمصاريف والديون مع تحديث تلقائي عبر GitHub",
+  "author": "كافي الخط",
+  "private": true,
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev": "vite",
+    "build:renderer": "vite build",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build": "npm run build:renderer && npm run build:electron",
+    "dist:win": "npm run build && electron-builder --win --x64 --publish never",
+    "dist:publish": "npm run build && electron-builder --win --x64 --publish always",
+    "test:verify": "node tests/verify-system.mjs"
+  },
+  "dependencies": {
+    "electron-updater": "^6.6.2",
+    "sql.js": "^1.13.0"
+  },
+  "devDependencies": {
+    "@fontsource/cairo": "^5.2.5",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@types/sql.js": "^1.4.9",
+    "@vitejs/plugin-react": "^4.5.0",
+    "autoprefixer": "^10.4.21",
+    "electron": "^35.7.5",
+    "electron-builder": "^26.0.12",
+    "lucide-react": "^0.511.0",
+    "postcss": "^8.5.3",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  },
+  "build": {
+    "appId": "ly.kafialkhat.pos",
+    "productName": "Kafi Al-Khat POS",
+    "artifactName": "Kafi-AlKhat-POS-Setup-${version}.${ext}",
+    "copyright": "Copyright © 2026 كافي الخط",
+    "directories": {
+      "output": "release",
+      "buildResources": "assets"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "assets/**/*",
+      "node_modules/sql.js/dist/sql-wasm.wasm",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/sql.js/dist/sql-wasm.wasm"
+    ],
+    "npmRebuild": false,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico",
+      "requestedExecutionLevel": "asInvoker",
+      "signExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "كافي الخط - منظومة المبيعات",
+      "deleteAppDataOnUninstall": false,
+      "runAfterFinish": true,
+      "unicode": true,
+      "installerLanguages": [
+        "ar_SA",
+        "en_US"
+      ],
+      "language": "1025"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "tekkenimp-cloud",
+        "repo": "kafi-alkhat-pos",
+        "releaseType": "release"
+      }
+    ]
+  }
+}
