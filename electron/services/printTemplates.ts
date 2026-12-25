@@ -364,3 +364,69 @@ export function buildReturnReceiptHtml(
 </body>
 </html>`;
 }
+
+export function buildWorkerShiftSlipHtml(
+  movement: Record<string, unknown>,
+  settings: Record<string, unknown>
+): string {
+  const width = settings.receipt_width === '58mm' ? '58mm' : '80mm';
+  const currency = String(settings.currency || 'د.ل');
+  const cafeName = String(settings.cafe_name || 'كافي الخط');
+  const items = (movement.items_sold as Array<Record<string, unknown>>) || [];
+
+  return `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<style>
+  @page { margin: 0; size: ${width} auto; }
+  body {
+    width: ${width};
+    margin: 0 auto;
+    padding: 8px 6px 14px;
+    font-family: 'Cairo', 'Segoe UI', Tahoma, sans-serif;
+    color: #000;
+    font-size: ${width === '58mm' ? '11px' : '12px'};
+  }
+  .center { text-align: center; }
+  .brand { font-size: 17px; font-weight: 900; }
+  .tag { display: inline-block; border: 2px solid #000; padding: 2px 10px; font-weight: 900; margin-top: 4px; }
+  .divider { border-top: 1px dashed #000; margin: 7px 0; }
+  .row { display: flex; justify-content: space-between; margin: 3px 0; font-size: 11px; }
+  .grand { display: flex; justify-content: space-between; font-size: 15px; font-weight: 900; border-top: 1px solid #000; border-bottom: 1px solid #000; padding: 5px 0; margin: 6px 0; }
+  table { width: 100%; border-collapse: collapse; margin: 4px 0; font-size: 11px; }
+  th { border-bottom: 1px solid #000; text-align: right; padding: 3px 0; }
+  td { padding: 3px 0; border-bottom: 1px dotted #ccc; }
+</style>
+</head>
+<body>
+  <div class="center">
+    <div class="brand">☕ ${esc(cafeName)}</div>
+    <div class="tag">ملخص إنهاء التوكة</div>
+  </div>
+  <div class="divider"></div>
+  <div class="row"><span>الحساب:</span><strong>${esc(movement.scope_label)}</strong></div>
+  <div class="row"><span>وقت الطباعة:</span><span>${esc(new Date().toLocaleString('ar-LY'))}</span></div>
+  <div class="row"><span>عدد الفواتير:</span><strong>${esc(movement.orders_count)}</strong></div>
+  <div class="divider"></div>
+  <div class="row"><span>إجمالي المبيعات:</span><span>${fmt(movement.gross_sales, currency)}</span></div>
+  <div class="row"><span>الاسترجاعات (${esc(movement.returns_count)}):</span><span>- ${fmt(movement.total_returns, currency)}</span></div>
+  <div class="row"><span>صافي المبيعات:</span><strong>${fmt(movement.net_sales, currency)}</strong></div>
+  <div class="divider"></div>
+  <div class="grand"><span>صافي الكاش للتسليم:</span><span>${fmt(movement.net_cash, currency)}</span></div>
+  <div class="row"><span>بطاقة / مصرف:</span><span>${fmt(movement.net_card, currency)}</span></div>
+  <div class="row"><span>على الحساب:</span><span>${fmt(movement.net_credit, currency)}</span></div>
+  ${
+    items.length
+      ? `<div class="divider"></div>
+      <table>
+        <thead><tr><th>الصنف</th><th style="text-align:center">صافي ك</th><th style="text-align:left">القيمة</th></tr></thead>
+        <tbody>
+          ${items.map((i) => `<tr><td>${esc(i.product_name)}</td><td style="text-align:center;font-weight:700">${esc(i.net_qty)}</td><td style="text-align:left;font-weight:700">${Number(i.net_revenue || 0).toFixed(2)}</td></tr>`).join('')}
+        </tbody>
+      </table>`
+      : ''
+  }
+</body>
+</html>`;
+}

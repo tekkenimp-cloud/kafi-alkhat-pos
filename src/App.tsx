@@ -204,7 +204,8 @@ export default function App() {
     );
   };
 
-  const handleLogout = async () => {
+  const handleEndShift = async () => {
+    const endingName = currentUser?.name || '';
     try {
       await api.logout();
     } catch {
@@ -215,7 +216,12 @@ export default function App() {
     setProductModalOpen(false);
     setReturnModalOpen(false);
     setPage('pos');
-    showToast('تم تسجيل الخروج بنجاح — يمكن للعامل التالي الدخول الآن', 'info');
+    showToast(
+      endingName
+        ? `تم إنهاء توكة "${endingName}" بنجاح — يمكن للعامل التالي تسجيل الدخول الآن`
+        : 'تم إنهاء التوكة بنجاح — جاهز لدخول العامل التالي',
+      'info'
+    );
   };
 
   const handleOpenNewProduct = (defaultCategoryId?: string) => {
@@ -439,9 +445,23 @@ export default function App() {
               </button>
             );
           })}
+          {/* Prominent End-of-Shift ("إنهاء التوكة") button right on the Right Sidebar */}
+          <div className="pt-3 mt-3 border-t border-white/10">
+            <button
+              type="button"
+              onClick={handleEndShift}
+              className="w-full flex items-center justify-center gap-2 py-3 px-3.5 rounded-xl bg-gradient-to-l from-red-600 to-rose-700 hover:from-red-500 hover:to-rose-600 text-white font-black text-sm shadow-lg shadow-red-900/40 border border-red-400/30 transition active:scale-[0.98]"
+            >
+              <LogOut className="w-5 h-5" />
+              <span>إنهاء التوكة</span>
+            </button>
+            <p className="text-[10px] text-center text-[#E5D1B8]/65 mt-1.5">
+              اضغط عند انتهاء توكتك لتسليم الشاشة للعامل التالي
+            </p>
+          </div>
         </nav>
 
-        {/* Bottom Footer: Update + Logout + Version */}
+        {/* Bottom Footer: Update + Version */}
         <div className="p-3 border-t border-white/10 space-y-2 text-xs">
           {isAdmin && updateStatus?.state === 'downloaded' && (
             <button
@@ -454,18 +474,9 @@ export default function App() {
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-red-600/90 hover:bg-red-600 text-white font-black text-xs shadow transition"
-          >
-            <LogOut className="w-4 h-4" />
-            <span>تسجيل الخروج / تبديل العامل</span>
-          </button>
-
           <div className="flex items-center justify-between px-1 text-[#E5D1B8]/60 text-[11px]">
             <span>{settings.cafe_name}</span>
-            <span className="font-mono">v{appInfo?.version || '1.2.0'}</span>
+            <span className="font-mono">v{appInfo?.version || '1.2.1'}</span>
           </div>
         </div>
       </aside>
@@ -483,7 +494,7 @@ export default function App() {
             cashierPhone={cashierPhone}
             isAdmin={isAdmin}
             permissions={perms}
-            onLogout={handleLogout}
+            onLogout={handleEndShift}
             onOpenReturn={() => handleOpenReturn(undefined)}
             onGoToMovement={() => perms.can_view_movement && setPage('movement')}
             onOpenNewProduct={handleOpenNewProduct}
@@ -498,6 +509,7 @@ export default function App() {
             currency={currency}
             isAdmin={isAdmin}
             canRefund={perms.can_refund}
+            onEndShift={handleEndShift}
             onOpenReturn={handleOpenReturn}
             onToast={showToast}
             refreshTrigger={refreshTrigger}

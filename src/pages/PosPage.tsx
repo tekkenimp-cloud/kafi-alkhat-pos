@@ -477,15 +477,15 @@ export const PosPage: React.FC<PosPageProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  if (cart.length > 0 && !window.confirm('يوجد أصناف في السلة لم تُبع بعد — هل تريد تسجيل الخروج وتفريغ السلة؟')) {
+                  if (cart.length > 0 && !window.confirm('يوجد أصناف في السلة لم تُبع بعد — هل تريد إنهاء التوكة وتفريغ السلة؟')) {
                     return;
                   }
                   onLogout();
                 }}
-                className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-amber-700 hover:bg-amber-800 text-white font-extrabold text-xs shadow transition"
+                className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-extrabold text-xs shadow transition"
               >
                 <LogOut className="w-4 h-4" />
-                <span>خروج</span>
+                <span>إنهاء التوكة</span>
               </button>
             </div>
           )}

@@ -164,6 +164,7 @@ declare global {
 
       printReceipt: (orderId: number) => Promise<IpcResponse<{ printed: boolean }>>;
       printReturnReceipt: (returnId: number) => Promise<IpcResponse<{ printed: boolean }>>;
+      printWorkerShiftSlip: (cashierId?: number | null) => Promise<IpcResponse<{ printed: boolean }>>;
       printKitchenTicket: (payload: Record<string, unknown>) => Promise<IpcResponse<{ printed: boolean }>>;
       printShiftClosing: (shiftId: number) => Promise<IpcResponse<{ printed: boolean }>>;
       exportShiftPdf: (shiftId: number) => Promise<IpcResponse<{ saved: boolean; filePath?: string }>>;
@@ -265,6 +266,7 @@ export const api = {
 
   printReceipt: (orderId: number) => unwrap(window.kafiApi.printReceipt(orderId)),
   printReturnReceipt: (returnId: number) => unwrap(window.kafiApi.printReturnReceipt(returnId)),
+  printWorkerShiftSlip: (cashierId?: number | null) => unwrap(window.kafiApi.printWorkerShiftSlip(cashierId)),
   printKitchenTicket: (payload: Record<string, unknown>) => unwrap(window.kafiApi.printKitchenTicket(payload)),
   printShiftClosing: (shiftId: number) => unwrap(window.kafiApi.printShiftClosing(shiftId)),
   exportShiftPdf: (shiftId: number) => unwrap(window.kafiApi.exportShiftPdf(shiftId)),

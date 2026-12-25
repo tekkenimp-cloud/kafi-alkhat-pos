@@ -78,6 +78,7 @@ contextBridge.exposeInMainWorld('kafiApi', {
   // Printing & PDF
   printReceipt: (orderId: number) => invoke('print:receipt', orderId),
   printReturnReceipt: (returnId: number) => invoke('print:returnReceipt', returnId),
+  printWorkerShiftSlip: (cashierId?: number | null) => invoke('print:workerShiftSlip', cashierId),
   printKitchenTicket: (payload: unknown) => invoke('print:kitchen', payload),
   printShiftClosing: (shiftId: number) => invoke('print:shiftClosing', shiftId),
   exportShiftPdf: (shiftId: number) => invoke('print:shiftPdf', shiftId),

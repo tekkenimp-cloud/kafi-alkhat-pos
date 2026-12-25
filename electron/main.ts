@@ -7,6 +7,7 @@ import {
   buildKitchenTicketHtml,
   buildReturnReceiptHtml,
   buildShiftClosingHtml,
+  buildWorkerShiftSlipHtml,
 } from './services/printTemplates';
 import {
   checkForUpdatesManual,
@@ -461,6 +462,25 @@ function registerIpcHandlers(): void {
     if (!ret) throw new Error('إيصال الاسترجاع غير موجود');
     const settings = db.getSettings();
     const html = buildReturnReceiptHtml(ret, settings);
+    await renderHtmlInHiddenWindow(
+      html,
+      (win) =>
+        new Promise<void>((resolve, reject) => {
+          win.webContents.print({ silent: false, printBackground: true }, (success, reason) => {
+            if (!success && reason !== 'cancelled') reject(new Error(reason));
+            else resolve();
+          });
+        })
+    );
+    return { printed: true };
+  });
+
+  handle('print:workerShiftSlip', async (cashierId?: number | null) => {
+    const user = requirePermission('can_view_movement');
+    const targetId = user.role === 'admin' ? (cashierId ?? null) : user.id;
+    const movement = db.getMovementSummary({ cashier_id: targetId });
+    const settings = db.getSettings();
+    const html = buildWorkerShiftSlipHtml(movement, settings);
     await renderHtmlInHiddenWindow(
       html,
       (win) =>

@@ -9,6 +9,7 @@ import {
   Receipt,
   RefreshCw,
   Users,
+  LogOut,
 } from 'lucide-react';
 import type { MovementSummary, PublicUserAccount } from '../types/pos';
 import { fmtDateTime, fmtMoney, paymentLabel } from '../lib/format';
@@ -18,6 +19,7 @@ interface MovementPageProps {
   currency: string;
   isAdmin: boolean;
   canRefund: boolean;
+  onEndShift: () => void;
   onOpenReturn: (orderId?: number) => void;
   onToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
   refreshTrigger: number;
@@ -27,6 +29,7 @@ export const MovementPage: React.FC<MovementPageProps> = ({
   currency,
   isAdmin,
   canRefund,
+  onEndShift,
   onOpenReturn,
   onToast,
   refreshTrigger,
@@ -96,12 +99,38 @@ export const MovementPage: React.FC<MovementPageProps> = ({
             <button
               type="button"
               onClick={() => onOpenReturn(undefined)}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-extrabold text-xs shadow transition"
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-xs shadow transition"
             >
               <RotateCcw className="w-4 h-4" />
               <span>استرجاع فاتورة / صنف</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                const cid = isAdmin && selectedWorkerId !== 'all' ? Number(selectedWorkerId) : null;
+                await api.printWorkerShiftSlip(cid);
+                onToast('تم إرسال ملخص التوكة للطباعة', 'success');
+              } catch (err: unknown) {
+                onToast(err instanceof Error ? err.message : 'تعذر الطباعة', 'error');
+              }
+            }}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#2D1D14] hover:bg-[#3F281C] dark:bg-[#C87D2F] text-white font-extrabold text-xs shadow transition"
+          >
+            <Printer className="w-4 h-4" />
+            <span>طباعة ملخص التوكة</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onEndShift}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-black text-xs shadow transition"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>إنهاء التوكة</span>
+          </button>
 
           <button
             type="button"
