@@ -85,4 +85,15 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   github_owner: 'tekkenimp-cloud',
   github_repo: 'kafi-alkhat-pos',
   last_invoice_seq: '0',
+  last_return_seq: '0',
+  default_worker_permissions: JSON.stringify({
+    can_sell: true,
+    can_view_movement: true,
+    can_refund: true,
+    can_view_products: false,
+    can_view_closing: false,
+    can_view_expenses: false,
+    can_view_customers: false,
+    can_view_reports: false,
+  }),
 };

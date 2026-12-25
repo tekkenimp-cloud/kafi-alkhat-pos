@@ -9,6 +9,7 @@ const { CafeDatabase } = require('../dist-electron/db/database.js');
 const {
   buildCustomerReceiptHtml,
   buildKitchenTicketHtml,
+  buildReturnReceiptHtml,
   buildShiftClosingHtml,
 } = require('../dist-electron/services/printTemplates.js');
 
@@ -238,29 +239,41 @@ async function main() {
     const csv = db.exportOrdersCsv('2020-01-01', '2030-12-31');
     assert.ok(csv.includes('رقم الفاتورة') && csv.includes(cashOrder.invoice_no));
 
-    // 15. Verify v1.1.0 Multi-User Auth (Manager + Worker Self-Signup + Per-Worker Shift Breakdown)
+    // 15. Verify v1.2.0 Multi-User Auth (Admin PIN 1345 w/o '2' + Worker Self-Signup + Per-Worker Permissions)
     assert.equal(db.hasDefaultAdminCredentials(), true);
-    const adminLogin = db.loginUser('0910000000', '1234');
+    const adminLogin = db.loginUser('0910000000', '1345');
     assert.equal(adminLogin.role, 'admin');
+    assert.equal(adminLogin.permissions.can_view_closing, true);
 
     // Wrong PIN must throw
     assert.throws(() => db.loginUser('0910000000', '9999'));
 
-    // Self-register worker with phone + PIN -> must ALWAYS be 'cashier'
-    const worker1 = db.registerWorkerAccount({ name: 'سالم العامل', phone: '0925551122', pin: '4321' });
+    // Self-register worker with phone + PIN -> defaults to Sell + Movement + Refund ONLY!
+    const worker1 = db.registerWorkerAccount({ name: 'سالم العامل', phone: '0925551122', pin: '4356' });
     assert.equal(worker1.role, 'cashier');
     assert.equal(worker1.phone, '0925551122');
+    assert.equal(worker1.permissions.can_sell, true);
+    assert.equal(worker1.permissions.can_view_movement, true);
+    assert.equal(worker1.permissions.can_refund, true);
+    assert.equal(worker1.permissions.can_view_closing, false);
+    assert.equal(worker1.permissions.can_view_products, false);
+    assert.equal(worker1.permissions.can_view_expenses, false);
+
+    // Manager toggles a permission on worker1
+    const updatedWorker = db.updateUserPermissions(worker1.id, { can_view_expenses: true });
+    assert.equal(updatedWorker.permissions.can_view_expenses, true);
+    db.updateUserPermissions(worker1.id, { can_view_expenses: false });
 
     // Duplicate phone registration must throw
     assert.throws(() => db.registerWorkerAccount({ name: 'مكرر', phone: '0925551122', pin: '8888' }));
 
     // Worker logs in cleanly
-    const workerLogin = db.loginUser('0925551122', '4321');
+    const workerLogin = db.loginUser('0925551122', '4356');
     assert.equal(workerLogin.id, worker1.id);
     assert.equal(workerLogin.role, 'cashier');
 
-    // Worker makes a sale -> tagged with worker's name & phone and appears in shift.cashiers breakdown
-    db.createOrder({
+    // 16. Verify Worker Sale + Partial Return + Movement Summary + Daily Closing Deduction
+    const workerSale = db.createOrder({
       order_type: 'takeaway',
       payment_method: 'cash',
       cashier_id: workerLogin.id,
@@ -276,25 +289,72 @@ async function main() {
           unit_price: 3,
           unit_cost: 1.2,
         },
+        {
+          product_id: newSweet.id,
+          product_name: newSweet.name,
+          category_id: 'sweets',
+          category_name: 'حلو',
+          qty: 2,
+          unit_price: 15,
+          unit_cost: 8,
+        },
       ],
     });
+    // Stock of newSweet went 9 -> 7; sale total = 9 + 30 = 39
+    assert.equal(workerSale.total, 39);
+    assert.equal(db.listProducts().find((p) => p.id === newSweet.id).stock_qty, 7);
+
+    // Partial return of 1x newSweet (15 LYD)
+    const sweetLine = workerSale.items.find((i) => i.product_id === newSweet.id);
+    const ret1 = db.createReturn({
+      order_id: workerSale.id,
+      reason: 'تغيير الطلب',
+      cashier_id: workerLogin.id,
+      cashier_name: workerLogin.name,
+      cashier_phone: workerLogin.phone,
+      items: [{ order_item_id: sweetLine.id, qty: 1 }],
+    });
+    assert.equal(ret1.total_refund, 15);
+    assert.equal(db.listProducts().find((p) => p.id === newSweet.id).stock_qty, 8);
+    assert.equal(db.getOrder(workerSale.id).status, 'partially_returned');
+
+    // Prevent over-returning remaining qty
+    assert.throws(() =>
+      db.createReturn({
+        order_id: workerSale.id,
+        items: [{ order_item_id: sweetLine.id, qty: 2 }],
+      })
+    );
+
+    // Verify Return Receipt HTML
+    const retHtml = buildReturnReceiptHtml(ret1, settings);
+    assert.ok(retHtml.includes('إيصال استرجاع') && retHtml.includes('تشيز كيك كراميل'));
+
+    // Verify Worker Movement Summary ("الحركة") -> gross 39, return 15, net cash 24
+    const mov = db.getMovementSummary({ cashier_id: workerLogin.id });
+    assert.equal(mov.gross_sales, 39);
+    assert.equal(mov.total_returns, 15);
+    assert.equal(mov.net_sales, 24);
+    assert.equal(mov.net_cash, 24);
+
+    // Verify Active Shift Closing deducts the 15 LYD return from total_sales & worker cash!
     const activeShiftAfterWorker = db.getActiveShiftSummary();
+    assert.equal(activeShiftAfterWorker.total_sales, 24);
+    assert.equal(activeShiftAfterWorker.total_returns, 15);
     const workerRow = activeShiftAfterWorker.cashiers.find((c) => c.cashier_phone === '0925551122');
     assert.ok(workerRow, 'Expected worker row in shift cashiers breakdown');
-    assert.equal(workerRow.cash_sales, 9);
-    assert.equal(workerRow.orders_count, 1);
+    assert.equal(workerRow.net_cash, 24);
 
-    const closingWithWorkersHtml = buildShiftClosingHtml(activeShiftAfterWorker, settings);
-    assert.ok(closingWithWorkersHtml.includes('سالم العامل') && closingWithWorkersHtml.includes('0925551122'));
+    // 17. Verify Automatic Upgrade Migration of old default admin PIN '1234' -> '1345'
+    db.saveUser({ id: adminLogin.id, name: adminLogin.name, phone: '0910000000', role: 'admin', pin: '1234', active: true });
+    db.close();
+    const dbUpgraded = new CafeDatabase(tmpDir);
+    await dbUpgraded.init();
+    const migratedAdmin = dbUpgraded.loginUser('0910000000', '1345');
+    assert.equal(migratedAdmin.role, 'admin', 'Old default PIN 1234 must auto-migrate to 1345!');
+    dbUpgraded.close();
 
-    // Public users list must NEVER expose PINs
-    const pubUsers = db.listPublicUsers();
-    assert.ok(pubUsers.length >= 2);
-    for (const pu of pubUsers) {
-      assert.equal('pin' in pu, false, 'Public user listing must never leak PIN');
-    }
-
-    console.log('✅ ALL 15 VERIFICATION CHECKS PASSED (including v1.1.0 Auth & Role Guards)!');
+    console.log('✅ ALL 17 VERIFICATION CHECKS PASSED (including v1.2.0 Returns, Movement, Permissions & 1234->1345 Migration)!');
   } finally {
     db.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

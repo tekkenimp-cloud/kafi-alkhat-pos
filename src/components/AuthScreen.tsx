@@ -11,21 +11,20 @@ import {
   ShieldCheck,
   AlertCircle,
   CheckCircle2,
+  Keyboard,
+  Delete,
 } from 'lucide-react';
 import type { PublicUserAccount, UserAccount } from '../types/pos';
 import { api } from '../lib/api';
 
 interface AuthScreenProps {
   cafeName: string;
-  hasDefaultAdmin: boolean;
   onAuthenticated: (user: UserAccount) => void;
 }
 
-export const AuthScreen: React.FC<AuthScreenProps> = ({
-  cafeName,
-  hasDefaultAdmin,
-  onAuthenticated,
-}) => {
+type ActiveField = 'loginPhone' | 'loginPin' | 'regPhone' | 'regPin' | 'regPinConfirm';
+
+export const AuthScreen: React.FC<AuthScreenProps> = ({ cafeName, onAuthenticated }) => {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [publicUsers, setPublicUsers] = useState<PublicUserAccount[]>([]);
 
@@ -41,6 +40,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [regPinConfirm, setRegPinConfirm] = useState('');
   const [showRegPin, setShowRegPin] = useState(false);
 
+  // Optional mouse numeric keypad (in case any keyboard number key is broken!)
+  const [showKeypad, setShowKeypad] = useState(false);
+  const [activeField, setActiveField] = useState<ActiveField>('loginPin');
+
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -50,6 +53,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       .then((list) => setPublicUsers(list))
       .catch(() => {});
   }, []);
+
+  const applyKeypadDigit = (digit: string) => {
+    const append = (setter: React.Dispatch<React.SetStateAction<string>>) =>
+      setter((prev) => (digit === 'BS' ? prev.slice(0, -1) : digit === 'CLR' ? '' : prev + digit));
+
+    if (activeField === 'loginPhone') append(setLoginPhone);
+    else if (activeField === 'loginPin') append(setLoginPin);
+    else if (activeField === 'regPhone') append(setRegPhone);
+    else if (activeField === 'regPin') append(setRegPin);
+    else if (activeField === 'regPinConfirm') append(setRegPinConfirm);
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -110,7 +124,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   return (
     <div className="min-h-screen w-screen flex items-center justify-center bg-gradient-to-br from-[#1A100B] via-[#2B1B12] to-[#110A07] p-4 overflow-y-auto">
       <div className="w-full max-w-4xl grid grid-cols-1 md:grid-cols-5 rounded-3xl overflow-hidden shadow-2xl border border-[#4A3528]/80 bg-[#231812] text-white">
-        {/* Brand Side Panel */}
+        {/* Brand Side Panel — CLEAN & SECURE (Zero credentials displayed!) */}
         <div className="md:col-span-2 p-7 bg-gradient-to-b from-[#2D1D14] via-[#21150F] to-[#150D09] border-b md:border-b-0 md:border-l border-white/10 flex flex-col justify-between gap-6">
           <div className="space-y-4">
             <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-[#E8A555] to-[#A45C17] flex items-center justify-center shadow-xl shadow-[#C87D2F]/30">
@@ -125,35 +139,74 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             <div className="space-y-2.5 pt-2 text-xs text-[#E5D1B8]/90">
               <div className="flex items-start gap-2">
                 <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                <span>لا يمكن استخدام المنظومة أو البيع إلا بعد تسجيل الدخول بحسابك الشخصي.</span>
+                <span>الدخول بحسابك الشخصي إجباري قبل استخدام شاشة المبيع.</span>
               </div>
               <div className="flex items-start gap-2">
                 <CheckCircle2 className="w-4 h-4 text-[#F4B860] shrink-0 mt-0.5" />
-                <span>العمال يحصلون على شاشة البيع (الكاشير) فقط وتُسجّل مبيعات كل عامل باسمه ورقم هاتفه.</span>
+                <span>حساب العامل يتيح له شاشة المبيع والحركة والاسترجاع وتسجيل كل عملية باسمه.</span>
               </div>
               <div className="flex items-start gap-2">
                 <Lock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                <span>تقفيلة اليوم، الأرباح، أسعار الجملة، والمصاريف متاحة لصاحب القهوة (المدير) فقط.</span>
+                <span>تقفيلة اليوم، الأرباح، والصلاحيات محمية لحساب المدير فقط.</span>
               </div>
             </div>
           </div>
 
-          {hasDefaultAdmin && (
-            <div className="p-3.5 rounded-2xl bg-[#C87D2F]/15 border border-[#C87D2F]/40 text-xs space-y-1">
-              <div className="font-extrabold text-[#F4B860]">بيانات دخول المدير الافتراضية:</div>
-              <div className="text-[#FAF6F0] flex justify-between">
-                <span>رقم الهاتف:</span>
-                <strong className="font-mono" dir="ltr">0910000000</strong>
+          {/* On-Screen Numeric Keypad Toggle (Helpful when any keyboard number key isn't working!) */}
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => setShowKeypad((v) => !v)}
+              className={`w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs font-extrabold border transition ${
+                showKeypad
+                  ? 'bg-[#C87D2F] text-white border-[#C87D2F]'
+                  : 'bg-white/5 hover:bg-white/10 text-[#E5D1B8] border-white/15'
+              }`}
+            >
+              <Keyboard className="w-4 h-4" />
+              <span>{showKeypad ? 'إخفاء لوحة الأرقام بالماوس' : 'إظهار لوحة أرقام بالماوس (0–9)'}</span>
+            </button>
+
+            {showKeypad && (
+              <div className="grid grid-cols-3 gap-1.5 pt-1" dir="ltr">
+                {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => applyKeypadDigit(d)}
+                    className="h-10 rounded-xl bg-white/10 hover:bg-[#C87D2F] text-base font-black transition active:scale-95"
+                  >
+                    {d}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyKeypadDigit('CLR')}
+                  className="h-10 rounded-xl bg-red-500/20 hover:bg-red-500/40 text-xs font-extrabold"
+                >
+                  مسح
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyKeypadDigit('0')}
+                  className="h-10 rounded-xl bg-white/10 hover:bg-[#C87D2F] text-base font-black transition active:scale-95"
+                >
+                  0
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyKeypadDigit('BS')}
+                  className="h-10 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center"
+                >
+                  <Delete className="w-4 h-4" />
+                </button>
               </div>
-              <div className="text-[#FAF6F0] flex justify-between">
-                <span>الرمز السري:</span>
-                <strong className="font-mono" dir="ltr">1234</strong>
-              </div>
-              <div className="text-[11px] text-[#E5D1B8]/80 pt-1">
-                يمكن للمدير تغيير رقمه ورمزه السري في أي وقت من الإعدادات.
-              </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
 
         {/* Auth Form Side */}
@@ -164,6 +217,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               type="button"
               onClick={() => {
                 setMode('login');
+                setActiveField('loginPin');
                 setError('');
               }}
               className={`flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-black transition ${
@@ -179,6 +233,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               type="button"
               onClick={() => {
                 setMode('register');
+                setActiveField('regPhone');
                 setError('');
               }}
               className={`flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-black transition ${
@@ -201,7 +256,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
           {mode === 'login' ? (
             <form onSubmit={handleLogin} className="space-y-4">
-              {/* Quick-pick registered accounts */}
+              {/* Quick-pick registered accounts (names only — no PINs ever!) */}
               {publicUsers.length > 0 && (
                 <div className="space-y-1.5">
                   <div className="text-xs font-extrabold text-[#5C3418] dark:text-[#D3B08A]">
@@ -209,13 +264,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   </div>
                   <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pb-1">
                     {publicUsers.map((u) => {
-                      const selected = loginPhone.replace(/[^\d]/g, '') === u.phone.replace(/[^\d]/g, '') && u.phone !== '';
+                      const selected =
+                        loginPhone.replace(/[^\d]/g, '') === u.phone.replace(/[^\d]/g, '') && u.phone !== '';
                       return (
                         <button
                           key={u.id}
                           type="button"
                           onClick={() => {
                             setLoginPhone(u.phone);
+                            setActiveField('loginPin');
                             setError('');
                           }}
                           className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold border transition ${
@@ -226,9 +283,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                         >
                           <span>{u.role === 'admin' ? '👑' : '👤'}</span>
                           <span>{u.name}</span>
-                          <span className="opacity-70 font-mono text-[10px]" dir="ltr">
-                            {u.phone}
-                          </span>
                         </button>
                       );
                     })}
@@ -245,8 +299,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   <input
                     type="tel"
                     value={loginPhone}
+                    onFocus={() => setActiveField('loginPhone')}
                     onChange={(e) => setLoginPhone(e.target.value)}
-                    placeholder="مثال: 091XXXXXXX"
+                    placeholder="أدخل رقم الهاتف"
                     autoFocus
                     dir="ltr"
                     className="w-full pr-10 pl-4 py-3 rounded-xl bg-white dark:bg-[#140D09] border border-[#D3B08A] dark:border-[#4A3528] text-right font-extrabold tabular-nums text-base focus:outline-none focus:ring-2 focus:ring-[#C87D2F]"
@@ -263,6 +318,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   <input
                     type={showLoginPin ? 'text' : 'password'}
                     value={loginPin}
+                    onFocus={() => setActiveField('loginPin')}
                     onChange={(e) => setLoginPin(e.target.value)}
                     placeholder="أدخل رمزك السري"
                     dir="ltr"
@@ -292,6 +348,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   type="button"
                   onClick={() => {
                     setMode('register');
+                    setActiveField('regPhone');
                     setError('');
                   }}
                   className="text-xs font-extrabold text-[#B06620] hover:underline"
@@ -303,7 +360,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           ) : (
             <form onSubmit={handleRegister} className="space-y-3.5">
               <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-200 text-xs font-bold">
-                سيتم إنشاء حساب بصلاحية <strong>عامل كاشير (البيع فقط)</strong> ومرتبط برقم هاتفك ورمزك السري.
+                سيتم إنشاء حساب بصلاحية <strong>عامل كاشير</strong> حسب الصلاحيات التي يحددها مدير الكافي.
               </div>
 
               <div>
@@ -328,6 +385,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   <input
                     type="tel"
                     value={regPhone}
+                    onFocus={() => setActiveField('regPhone')}
                     onChange={(e) => setRegPhone(e.target.value)}
                     placeholder="091XXXXXXX"
                     dir="ltr"
@@ -343,6 +401,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     <input
                       type={showRegPin ? 'text' : 'password'}
                       value={regPin}
+                      onFocus={() => setActiveField('regPin')}
                       onChange={(e) => setRegPin(e.target.value)}
                       placeholder="••••"
                       dir="ltr"
@@ -363,6 +422,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   <input
                     type={showRegPin ? 'text' : 'password'}
                     value={regPinConfirm}
+                    onFocus={() => setActiveField('regPinConfirm')}
                     onChange={(e) => setRegPinConfirm(e.target.value)}
                     placeholder="••••"
                     dir="ltr"

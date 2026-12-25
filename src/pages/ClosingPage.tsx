@@ -393,7 +393,7 @@ export const ClosingPage: React.FC<ClosingPageProps> = ({
                 {fmtMoney(shift.total_sales, currency)}
               </div>
               <div className="text-xs font-semibold text-[#5C3418] dark:text-[#D3B08A] mt-1">
-                {shift.orders_count} فاتورة مكتملة • {shift.voided_count} ملغاة
+                {shift.orders_count} فاتورة • {shift.returns_count || 0} استرجاع ({fmtMoney(shift.total_returns || 0, currency)})
               </div>
             </div>
 

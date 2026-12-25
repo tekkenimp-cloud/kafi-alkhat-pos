@@ -8,12 +8,15 @@ import type {
   DebtPayment,
   Expense,
   HeldOrder,
+  MovementSummary,
   Order,
   Product,
   PublicUserAccount,
+  ReturnRecord,
   ShiftSummary,
   UpdateStatus,
   UserAccount,
+  UserPermissions,
 } from '../types/pos';
 
 interface IpcResponse<T> {
@@ -45,6 +48,14 @@ declare global {
       listUsers: () => Promise<IpcResponse<UserAccount[]>>;
       verifyPin: (pin: string) => Promise<IpcResponse<UserAccount | null>>;
       saveUser: (user: Partial<UserAccount> & { phone: string; pin: string }) => Promise<IpcResponse<UserAccount>>;
+      updateUserPermissions: (
+        userId: number,
+        permissions: Partial<UserPermissions>
+      ) => Promise<IpcResponse<UserAccount>>;
+      getDefaultWorkerPermissions: () => Promise<IpcResponse<UserPermissions>>;
+      updateDefaultWorkerPermissions: (
+        permissions: Partial<UserPermissions>
+      ) => Promise<IpcResponse<UserPermissions>>;
       deleteUser: (id: number) => Promise<IpcResponse<void>>;
 
       listCategories: () => Promise<IpcResponse<Category[]>>;
@@ -90,12 +101,26 @@ declare global {
         from?: string;
         to?: string;
         shift_id?: number;
+        cashier_id?: number;
         search?: string;
         payment_method?: string;
         limit?: number;
       }) => Promise<IpcResponse<Order[]>>;
       getOrder: (id: number) => Promise<IpcResponse<Order>>;
       voidOrder: (id: number, reason: string) => Promise<IpcResponse<Order>>;
+
+      getMovement: (opts?: { cashier_id?: number | null }) => Promise<IpcResponse<MovementSummary>>;
+      createReturn: (input: {
+        order_id: number;
+        reason?: string;
+        items: Array<{ order_item_id: number; qty: number }>;
+      }) => Promise<IpcResponse<ReturnRecord>>;
+      listReturns: (filter?: {
+        shift_id?: number;
+        order_id?: number;
+        cashier_id?: number;
+        limit?: number;
+      }) => Promise<IpcResponse<ReturnRecord[]>>;
 
       listCustomers: () => Promise<IpcResponse<Customer[]>>;
       saveCustomer: (cust: Partial<Customer>) => Promise<IpcResponse<Customer>>;
@@ -138,6 +163,7 @@ declare global {
       exportOrdersCsv: (from: string, to: string) => Promise<IpcResponse<{ saved: boolean; filePath?: string }>>;
 
       printReceipt: (orderId: number) => Promise<IpcResponse<{ printed: boolean }>>;
+      printReturnReceipt: (returnId: number) => Promise<IpcResponse<{ printed: boolean }>>;
       printKitchenTicket: (payload: Record<string, unknown>) => Promise<IpcResponse<{ printed: boolean }>>;
       printShiftClosing: (shiftId: number) => Promise<IpcResponse<{ printed: boolean }>>;
       exportShiftPdf: (shiftId: number) => Promise<IpcResponse<{ saved: boolean; filePath?: string }>>;
@@ -178,6 +204,11 @@ export const api = {
   listUsers: () => unwrap(window.kafiApi.listUsers()),
   verifyPin: (pin: string) => unwrap(window.kafiApi.verifyPin(pin)),
   saveUser: (user: Partial<UserAccount> & { phone: string; pin: string }) => unwrap(window.kafiApi.saveUser(user)),
+  updateUserPermissions: (userId: number, permissions: Partial<UserPermissions>) =>
+    unwrap(window.kafiApi.updateUserPermissions(userId, permissions)),
+  getDefaultWorkerPermissions: () => unwrap(window.kafiApi.getDefaultWorkerPermissions()),
+  updateDefaultWorkerPermissions: (permissions: Partial<UserPermissions>) =>
+    unwrap(window.kafiApi.updateDefaultWorkerPermissions(permissions)),
   deleteUser: (id: number) => unwrap(window.kafiApi.deleteUser(id)),
 
   listCategories: () => unwrap(window.kafiApi.listCategories()),
@@ -201,6 +232,12 @@ export const api = {
     unwrap(window.kafiApi.listOrders(filter)),
   getOrder: (id: number) => unwrap(window.kafiApi.getOrder(id)),
   voidOrder: (id: number, reason: string) => unwrap(window.kafiApi.voidOrder(id, reason)),
+
+  getMovement: (opts?: { cashier_id?: number | null }) => unwrap(window.kafiApi.getMovement(opts)),
+  createReturn: (input: Parameters<Window['kafiApi']['createReturn']>[0]) =>
+    unwrap(window.kafiApi.createReturn(input)),
+  listReturns: (filter?: Parameters<Window['kafiApi']['listReturns']>[0]) =>
+    unwrap(window.kafiApi.listReturns(filter)),
 
   listCustomers: () => unwrap(window.kafiApi.listCustomers()),
   saveCustomer: (cust: Partial<Customer>) => unwrap(window.kafiApi.saveCustomer(cust)),
@@ -227,6 +264,7 @@ export const api = {
   exportOrdersCsv: (from: string, to: string) => unwrap(window.kafiApi.exportOrdersCsv(from, to)),
 
   printReceipt: (orderId: number) => unwrap(window.kafiApi.printReceipt(orderId)),
+  printReturnReceipt: (returnId: number) => unwrap(window.kafiApi.printReturnReceipt(returnId)),
   printKitchenTicket: (payload: Record<string, unknown>) => unwrap(window.kafiApi.printKitchenTicket(payload)),
   printShiftClosing: (shiftId: number) => unwrap(window.kafiApi.printShiftClosing(shiftId)),
   exportShiftPdf: (shiftId: number) => unwrap(window.kafiApi.exportShiftPdf(shiftId)),

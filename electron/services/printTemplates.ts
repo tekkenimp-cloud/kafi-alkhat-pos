@@ -300,3 +300,67 @@ export function buildShiftClosingHtml(
 </body>
 </html>`;
 }
+
+export function buildReturnReceiptHtml(
+  ret: Record<string, unknown>,
+  settings: Record<string, unknown>
+): string {
+  const width = settings.receipt_width === '58mm' ? '58mm' : '80mm';
+  const currency = String(settings.currency || 'د.ل');
+  const cafeName = String(settings.cafe_name || 'كافي الخط');
+  const items = (ret.items as Array<Record<string, unknown>>) || [];
+  const payLabel =
+    ret.payment_method === 'cash'
+      ? 'كاش (نقدي)'
+      : ret.payment_method === 'card'
+        ? 'بطاقة / مصرفي'
+        : 'خصم من الحساب (آجل)';
+
+  return `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<style>
+  @page { margin: 0; size: ${width} auto; }
+  body {
+    width: ${width};
+    margin: 0 auto;
+    padding: 8px 6px 14px;
+    font-family: 'Cairo', 'Segoe UI', Tahoma, sans-serif;
+    color: #000;
+    font-size: ${width === '58mm' ? '11px' : '12px'};
+  }
+  .center { text-align: center; }
+  .brand { font-size: 17px; font-weight: 900; }
+  .tag { display: inline-block; border: 2px solid #000; padding: 2px 10px; font-weight: 900; margin-top: 4px; }
+  .divider { border-top: 1px dashed #000; margin: 7px 0; }
+  .meta { display: flex; justify-content: space-between; font-size: 11px; margin: 2px 0; }
+  table { width: 100%; border-collapse: collapse; margin: 5px 0; }
+  th { border-bottom: 1px solid #000; text-align: right; font-size: 11px; padding: 3px 0; }
+  td { padding: 4px 0; border-bottom: 1px dotted #ccc; }
+  .grand { display: flex; justify-content: space-between; font-size: 15px; font-weight: 900; border-top: 1px solid #000; border-bottom: 1px solid #000; padding: 5px 0; margin: 6px 0; }
+</style>
+</head>
+<body>
+  <div class="center">
+    <div class="brand">☕ ${esc(cafeName)}</div>
+    <div class="tag">إيصال استرجاع</div>
+  </div>
+  <div class="divider"></div>
+  <div class="meta"><span>رقم الاسترجاع:</span><strong>${esc(ret.return_no)}</strong></div>
+  <div class="meta"><span>الفاتورة الأصلية:</span><strong>${esc(ret.invoice_no)}</strong></div>
+  <div class="meta"><span>التاريخ:</span><span>${esc(ret.created_at)}</span></div>
+  <div class="meta"><span>المسؤول:</span><span>${esc(ret.cashier_name)}</span></div>
+  <div class="divider"></div>
+  <table>
+    <thead><tr><th>الصنف المسترجع</th><th style="text-align:center">ك</th><th style="text-align:left">المبلغ</th></tr></thead>
+    <tbody>
+      ${items.map((i) => `<tr><td>${esc(i.product_name)}</td><td style="text-align:center;font-weight:700">${esc(i.qty)}</td><td style="text-align:left;font-weight:700">${Number(i.line_refund || 0).toFixed(2)}</td></tr>`).join('')}
+    </tbody>
+  </table>
+  <div class="grand"><span>إجمالي المبلغ المسترجع:</span><span>${fmt(ret.total_refund, currency)}</span></div>
+  <div class="meta"><span>طريقة الاسترجاع:</span><strong>${esc(payLabel)}</strong></div>
+  ${ret.reason ? `<div class="meta"><span>السبب:</span><span>${esc(ret.reason)}</span></div>` : ''}
+</body>
+</html>`;
+}

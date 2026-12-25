@@ -20,6 +20,17 @@ export interface AppSettings {
   github_repo: string;
 }
 
+export interface UserPermissions {
+  can_sell: boolean;
+  can_view_movement: boolean;
+  can_refund: boolean;
+  can_view_products: boolean;
+  can_view_closing: boolean;
+  can_view_expenses: boolean;
+  can_view_customers: boolean;
+  can_view_reports: boolean;
+}
+
 export interface UserAccount {
   id: number;
   name: string;
@@ -27,6 +38,7 @@ export interface UserAccount {
   role: UserRole;
   pin?: string;
   active: boolean;
+  permissions: UserPermissions;
   created_at: string;
 }
 
@@ -45,6 +57,9 @@ export interface CashierSalesBreakdown {
   card_sales: number;
   credit_sales: number;
   total_sales: number;
+  returns_total?: number;
+  net_cash?: number;
+  net_sales?: number;
 }
 
 export interface Category {
@@ -119,12 +134,79 @@ export interface Order {
   payment_method: PaymentMethod;
   amount_paid: number;
   change_amount: number;
-  status: 'completed' | 'voided';
+  status: 'completed' | 'voided' | 'partially_returned' | 'returned';
   void_reason: string;
   notes: string;
+  cashier_id?: number | null;
   cashier_name: string;
+  cashier_phone?: string;
+  returned_total?: number;
   created_at: string;
   items?: OrderItem[];
+  returns?: ReturnRecord[];
+}
+
+export interface ReturnItemRecord {
+  id: number;
+  return_id: number;
+  order_item_id: number;
+  product_id: number;
+  product_name: string;
+  category_id: string;
+  category_name: string;
+  qty: number;
+  unit_price: number;
+  unit_cost: number;
+  line_refund: number;
+  line_cost: number;
+}
+
+export interface ReturnRecord {
+  id: number;
+  return_no: string;
+  order_id: number;
+  invoice_no: string;
+  shift_id: number;
+  payment_method: PaymentMethod;
+  total_refund: number;
+  total_cost_refund: number;
+  reason: string;
+  cashier_id: number | null;
+  cashier_name: string;
+  cashier_phone: string;
+  created_at: string;
+  items?: ReturnItemRecord[];
+}
+
+export interface MovementSummary {
+  shift_id: number;
+  shift_opened_at: string;
+  scope_label: string;
+  orders_count: number;
+  gross_sales: number;
+  returns_count: number;
+  total_returns: number;
+  net_sales: number;
+  cash_sales: number;
+  cash_returns: number;
+  net_cash: number;
+  card_sales: number;
+  card_returns: number;
+  net_card: number;
+  credit_sales: number;
+  credit_returns: number;
+  net_credit: number;
+  items_sold: Array<{
+    product_id: number;
+    product_name: string;
+    category_name: string;
+    qty: number;
+    returned_qty: number;
+    net_qty: number;
+    net_revenue: number;
+  }>;
+  orders: Order[];
+  returns: ReturnRecord[];
 }
 
 export interface HeldOrder {
@@ -219,6 +301,9 @@ export interface ShiftSummary {
   profit_margin: number;
   orders_count: number;
   voided_count: number;
+  returns_count?: number;
+  total_returns?: number;
+  cash_returns?: number;
   items_without_cost_count: number;
   notes: string;
   categories: CategorySalesBreakdown[];

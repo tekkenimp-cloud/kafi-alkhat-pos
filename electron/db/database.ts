@@ -103,6 +103,39 @@ export interface CloseShiftInput {
   next_opening_cash?: number;
 }
 
+export interface UserPermissionsMap {
+  can_sell: boolean;
+  can_view_movement: boolean;
+  can_refund: boolean;
+  can_view_products: boolean;
+  can_view_closing: boolean;
+  can_view_expenses: boolean;
+  can_view_customers: boolean;
+  can_view_reports: boolean;
+}
+
+export const DEFAULT_WORKER_PERMISSIONS: UserPermissionsMap = {
+  can_sell: true,
+  can_view_movement: true,
+  can_refund: true,
+  can_view_products: false,
+  can_view_closing: false,
+  can_view_expenses: false,
+  can_view_customers: false,
+  can_view_reports: false,
+};
+
+export const ALL_ADMIN_PERMISSIONS: UserPermissionsMap = {
+  can_sell: true,
+  can_view_movement: true,
+  can_refund: true,
+  can_view_products: true,
+  can_view_closing: true,
+  can_view_expenses: true,
+  can_view_customers: true,
+  can_view_reports: true,
+};
+
 export interface UserInput {
   id?: number;
   name: string;
@@ -110,6 +143,7 @@ export interface UserInput {
   role: 'admin' | 'cashier';
   pin: string;
   active?: boolean;
+  permissions?: Partial<UserPermissionsMap>;
 }
 
 export interface RegisterWorkerInput {
@@ -118,8 +152,56 @@ export interface RegisterWorkerInput {
   pin: string;
 }
 
+export interface CreateReturnInput {
+  order_id: number;
+  reason?: string;
+  cashier_id?: number | null;
+  cashier_name?: string;
+  cashier_phone?: string;
+  items: Array<{
+    order_item_id: number;
+    qty: number;
+  }>;
+}
+
 function normalizePhone(phone: string): string {
   return String(phone || '').replace(/[^\d+]/g, '').trim();
+}
+
+function normalizePermissions(
+  role: string,
+  rawJsonOrObj?: string | Partial<UserPermissionsMap> | null,
+  fallback: UserPermissionsMap = DEFAULT_WORKER_PERMISSIONS
+): UserPermissionsMap {
+  if (role === 'admin') {
+    return { ...ALL_ADMIN_PERMISSIONS };
+  }
+  let parsed: Partial<UserPermissionsMap> = {};
+  if (typeof rawJsonOrObj === 'string' && rawJsonOrObj.trim()) {
+    try {
+      parsed = JSON.parse(rawJsonOrObj) as Partial<UserPermissionsMap>;
+    } catch {
+      parsed = {};
+    }
+  } else if (rawJsonOrObj && typeof rawJsonOrObj === 'object') {
+    parsed = rawJsonOrObj;
+  }
+  return {
+    can_sell: true,
+    can_view_movement:
+      parsed.can_view_movement !== undefined ? Boolean(parsed.can_view_movement) : fallback.can_view_movement,
+    can_refund: parsed.can_refund !== undefined ? Boolean(parsed.can_refund) : fallback.can_refund,
+    can_view_products:
+      parsed.can_view_products !== undefined ? Boolean(parsed.can_view_products) : fallback.can_view_products,
+    can_view_closing:
+      parsed.can_view_closing !== undefined ? Boolean(parsed.can_view_closing) : fallback.can_view_closing,
+    can_view_expenses:
+      parsed.can_view_expenses !== undefined ? Boolean(parsed.can_view_expenses) : fallback.can_view_expenses,
+    can_view_customers:
+      parsed.can_view_customers !== undefined ? Boolean(parsed.can_view_customers) : fallback.can_view_customers,
+    can_view_reports:
+      parsed.can_view_reports !== undefined ? Boolean(parsed.can_view_reports) : fallback.can_view_reports,
+  };
 }
 
 function roundMoney(v: number): number {
@@ -154,6 +236,7 @@ export class CafeDatabase {
   private db!: SqlJsDatabase;
   private SQL!: Awaited<ReturnType<typeof initSqlJs>>;
   private ctx: DbContext;
+  private closed = false;
 
   constructor(dataDir: string) {
     fs.mkdirSync(dataDir, { recursive: true });
@@ -191,7 +274,8 @@ export class CafeDatabase {
   }
 
   close(): void {
-    if (this.db) {
+    if (this.db && !this.closed) {
+      this.closed = true;
       this.persist();
       this.db.close();
     }
@@ -263,6 +347,7 @@ export class CafeDatabase {
         role TEXT NOT NULL DEFAULT 'cashier',
         pin TEXT NOT NULL,
         active INTEGER NOT NULL DEFAULT 1,
+        permissions_json TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL
       );
 
@@ -414,20 +499,61 @@ export class CafeDatabase {
         FOREIGN KEY (shift_id) REFERENCES shifts(id)
       );
 
+      CREATE TABLE IF NOT EXISTS returns (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        return_no TEXT NOT NULL UNIQUE,
+        order_id INTEGER NOT NULL,
+        invoice_no TEXT NOT NULL,
+        shift_id INTEGER NOT NULL,
+        payment_method TEXT NOT NULL DEFAULT 'cash',
+        total_refund REAL NOT NULL DEFAULT 0,
+        total_cost_refund REAL NOT NULL DEFAULT 0,
+        reason TEXT NOT NULL DEFAULT '',
+        cashier_id INTEGER,
+        cashier_name TEXT NOT NULL DEFAULT '',
+        cashier_phone TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (order_id) REFERENCES orders(id),
+        FOREIGN KEY (shift_id) REFERENCES shifts(id)
+      );
+
+      CREATE TABLE IF NOT EXISTS return_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        return_id INTEGER NOT NULL,
+        order_item_id INTEGER NOT NULL,
+        product_id INTEGER NOT NULL,
+        product_name TEXT NOT NULL,
+        category_id TEXT NOT NULL DEFAULT '',
+        category_name TEXT NOT NULL DEFAULT '',
+        qty REAL NOT NULL DEFAULT 1,
+        unit_price REAL NOT NULL DEFAULT 0,
+        unit_cost REAL NOT NULL DEFAULT 0,
+        line_refund REAL NOT NULL DEFAULT 0,
+        line_cost REAL NOT NULL DEFAULT 0,
+        FOREIGN KEY (return_id) REFERENCES returns(id),
+        FOREIGN KEY (order_item_id) REFERENCES order_items(id)
+      );
+
       CREATE INDEX IF NOT EXISTS idx_products_cat ON products(category_id);
       CREATE INDEX IF NOT EXISTS idx_orders_shift ON orders(shift_id);
       CREATE INDEX IF NOT EXISTS idx_orders_created ON orders(created_at);
       CREATE INDEX IF NOT EXISTS idx_order_items_order ON order_items(order_id);
+      CREATE INDEX IF NOT EXISTS idx_returns_shift ON returns(shift_id);
+      CREATE INDEX IF NOT EXISTS idx_returns_order ON returns(order_id);
+      CREATE INDEX IF NOT EXISTS idx_return_items_order_item ON return_items(order_item_id);
       CREATE INDEX IF NOT EXISTS idx_expenses_shift ON expenses(shift_id);
       CREATE INDEX IF NOT EXISTS idx_debt_payments_customer ON debt_payments(customer_id);
     `);
   }
 
   private migrateSchema(): void {
-    // Ensure v1.0.0 -> v1.1.0 columns exist cleanly
+    // Ensure v1.0.0 -> v1.1.0 -> v1.2.0 columns exist cleanly
     const userCols = this.all<{ name: string }>('PRAGMA table_info(users)').map((c) => c.name);
     if (!userCols.includes('phone')) {
       this.db.run("ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT ''");
+    }
+    if (!userCols.includes('permissions_json')) {
+      this.db.run("ALTER TABLE users ADD COLUMN permissions_json TEXT NOT NULL DEFAULT ''");
     }
 
     const orderCols = this.all<{ name: string }>('PRAGMA table_info(orders)').map((c) => c.name);
@@ -447,6 +573,14 @@ export class CafeDatabase {
       if (!taken) {
         this.db.run('UPDATE users SET phone = ? WHERE id = ?', ['0910000000', adminNoPhone.id]);
       }
+    }
+
+    // Migrate old default admin PIN '1234' -> '1345' (client's '2' key is broken on their POS PC!)
+    const adminOldPin = this.get<{ id: number }>(
+      "SELECT id FROM users WHERE role = 'admin' AND pin = '1234'"
+    );
+    if (adminOldPin) {
+      this.db.run("UPDATE users SET pin = '1345' WHERE role = 'admin' AND pin = '1234'");
     }
 
     // Backfill default cashier phone on upgraded databases if empty
@@ -475,17 +609,21 @@ export class CafeDatabase {
       }
     }
 
-    // Seed users
+    // Seed default admin with PIN '1345' (no digit '2')
     const userCount = Number(this.get<{ c: number }>('SELECT COUNT(*) as c FROM users')?.c || 0);
     if (userCount === 0) {
       const now = nowIsoLocal();
-      this.db.run('INSERT INTO users (name, phone, role, pin, active, created_at) VALUES (?, ?, ?, ?, 1, ?)', [
-        'صاحب القهوة (المدير)',
-        '0910000000',
-        'admin',
-        '1234',
-        now,
-      ]);
+      this.db.run(
+        'INSERT INTO users (name, phone, role, pin, active, permissions_json, created_at) VALUES (?, ?, ?, ?, 1, ?, ?)',
+        [
+          'صاحب القهوة (المدير)',
+          '0910000000',
+          'admin',
+          '1345',
+          JSON.stringify(ALL_ADMIN_PERMISSIONS),
+          now,
+        ]
+      );
     }
 
     // Seed categories
@@ -577,7 +715,49 @@ export class CafeDatabase {
     return this.getSettings();
   }
 
-  // ==================== USERS & AUTH ====================
+  // ==================== USERS & AUTH & PERMISSIONS ====================
+  getDefaultWorkerPermissions(): UserPermissionsMap {
+    const row = this.get<{ value: string }>("SELECT value FROM settings WHERE key = 'default_worker_permissions'");
+    return normalizePermissions('cashier', row?.value, DEFAULT_WORKER_PERMISSIONS);
+  }
+
+  updateDefaultWorkerPermissions(perms: Partial<UserPermissionsMap>): UserPermissionsMap {
+    const normalized = normalizePermissions('cashier', perms, this.getDefaultWorkerPermissions());
+    this.db.run(
+      "INSERT INTO settings (key, value) VALUES ('default_worker_permissions', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      [JSON.stringify(normalized)]
+    );
+    this.persist();
+    return normalized;
+  }
+
+  private formatUserRow(u: Record<string, unknown>, includePin = false): Record<string, unknown> {
+    const role = String(u.role || 'cashier');
+    const perms = normalizePermissions(role, String(u.permissions_json || ''), this.getDefaultWorkerPermissions());
+    const out: Record<string, unknown> = {
+      id: Number(u.id),
+      name: String(u.name),
+      phone: String(u.phone || ''),
+      role,
+      active: Boolean(u.active),
+      permissions: perms,
+      created_at: String(u.created_at || ''),
+    };
+    if (includePin) {
+      out.pin = String(u.pin || '');
+    }
+    return out;
+  }
+
+  getUserById(id: number): Record<string, unknown> | null {
+    const row = this.get<Record<string, unknown>>(
+      'SELECT id, name, phone, role, active, permissions_json, created_at FROM users WHERE id = ?',
+      [id]
+    );
+    if (!row) return null;
+    return this.formatUserRow(row, false);
+  }
+
   listPublicUsers(): Array<Record<string, unknown>> {
     return this.all(
       "SELECT id, name, phone, role FROM users WHERE active = 1 ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, id ASC"
@@ -586,28 +766,25 @@ export class CafeDatabase {
 
   hasDefaultAdminCredentials(): boolean {
     const def = this.get(
-      "SELECT id FROM users WHERE role = 'admin' AND phone = '0910000000' AND pin = '1234' AND active = 1"
+      "SELECT id FROM users WHERE role = 'admin' AND phone = '0910000000' AND pin = '1345' AND active = 1"
     );
     return Boolean(def);
   }
 
   listUsers(): Array<Record<string, unknown>> {
-    return this.all(
-      "SELECT id, name, phone, role, pin, active, created_at FROM users ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, id ASC"
-    ).map((u) => ({
-      ...u,
-      active: Boolean(u.active),
-    }));
+    return this.all<Record<string, unknown>>(
+      "SELECT id, name, phone, role, pin, active, permissions_json, created_at FROM users ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, id ASC"
+    ).map((u) => this.formatUserRow(u, true));
   }
 
   verifyPin(pin: string): Record<string, unknown> | null {
     const clean = String(pin || '').trim();
-    const user = this.get(
-      'SELECT id, name, phone, role, active, created_at FROM users WHERE pin = ? AND active = 1',
+    const user = this.get<Record<string, unknown>>(
+      'SELECT id, name, phone, role, active, permissions_json, created_at FROM users WHERE pin = ? AND active = 1',
       [clean]
     );
     if (!user) return null;
-    return { ...user, active: true };
+    return this.formatUserRow(user, false);
   }
 
   loginUser(phone: string, pin: string): Record<string, unknown> {
@@ -617,7 +794,7 @@ export class CafeDatabase {
     if (!cleanPin) throw new Error('يرجى إدخال الرمز السري');
 
     const user = this.get<Record<string, unknown>>(
-      'SELECT id, name, phone, role, pin, active, created_at FROM users WHERE phone = ?',
+      'SELECT id, name, phone, role, pin, active, permissions_json, created_at FROM users WHERE phone = ?',
       [cleanPhone]
     );
     if (!user) {
@@ -629,14 +806,7 @@ export class CafeDatabase {
     if (String(user.pin) !== cleanPin) {
       throw new Error('الرمز السري غير صحيح');
     }
-    return {
-      id: Number(user.id),
-      name: String(user.name),
-      phone: String(user.phone),
-      role: String(user.role),
-      active: true,
-      created_at: String(user.created_at),
-    };
+    return this.formatUserRow(user, false);
   }
 
   registerWorkerAccount(input: RegisterWorkerInput): Record<string, unknown> {
@@ -653,16 +823,13 @@ export class CafeDatabase {
       throw new Error('رقم الهاتف مسجّل مسبقاً — استخدم شاشة تسجيل الدخول');
     }
 
+    const defaultPerms = this.getDefaultWorkerPermissions();
     const id = this.run(
-      'INSERT INTO users (name, phone, role, pin, active, created_at) VALUES (?, ?, ?, ?, 1, ?)',
-      [name, phone, 'cashier', pin, nowIsoLocal()]
+      'INSERT INTO users (name, phone, role, pin, active, permissions_json, created_at) VALUES (?, ?, ?, ?, 1, ?, ?)',
+      [name, phone, 'cashier', pin, JSON.stringify(defaultPerms), nowIsoLocal()]
     );
     this.persist();
-    const created = this.get<Record<string, unknown>>(
-      'SELECT id, name, phone, role, active, created_at FROM users WHERE id = ?',
-      [id]
-    )!;
-    return { ...created, active: true };
+    return this.getUserById(id)!;
   }
 
   saveUser(input: UserInput): Record<string, unknown> {
@@ -692,29 +859,67 @@ export class CafeDatabase {
           throw new Error('لا يمكن تعطيل أو تغيير صلاحية آخر حساب مدير نشط');
         }
       }
-      this.db.run('UPDATE users SET name = ?, phone = ?, role = ?, pin = ?, active = ? WHERE id = ?', [
-        name,
-        phone,
-        input.role,
-        pin,
-        input.active === false ? 0 : 1,
+      const existing = this.get<{ permissions_json: string }>('SELECT permissions_json FROM users WHERE id = ?', [
         input.id,
       ]);
+      const basePerms = normalizePermissions(
+        input.role,
+        existing?.permissions_json,
+        this.getDefaultWorkerPermissions()
+      );
+      const nextPerms = input.permissions
+        ? normalizePermissions(input.role, { ...basePerms, ...input.permissions }, basePerms)
+        : basePerms;
+
+      this.db.run(
+        'UPDATE users SET name = ?, phone = ?, role = ?, pin = ?, active = ?, permissions_json = ? WHERE id = ?',
+        [
+          name,
+          phone,
+          input.role,
+          pin,
+          input.active === false ? 0 : 1,
+          JSON.stringify(nextPerms),
+          input.id,
+        ]
+      );
       this.persist();
-      const row = this.get('SELECT id, name, phone, role, pin, active, created_at FROM users WHERE id = ?', [input.id])!;
-      return { ...row, active: Boolean(row.active) };
+      const row = this.get<Record<string, unknown>>(
+        'SELECT id, name, phone, role, pin, active, permissions_json, created_at FROM users WHERE id = ?',
+        [input.id]
+      )!;
+      return this.formatUserRow(row, true);
     }
-    const id = this.run('INSERT INTO users (name, phone, role, pin, active, created_at) VALUES (?, ?, ?, ?, ?, ?)', [
-      name,
-      phone,
-      input.role,
-      pin,
-      input.active === false ? 0 : 1,
-      nowIsoLocal(),
-    ]);
+
+    const perms = normalizePermissions(input.role, input.permissions, this.getDefaultWorkerPermissions());
+    const id = this.run(
+      'INSERT INTO users (name, phone, role, pin, active, permissions_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [name, phone, input.role, pin, input.active === false ? 0 : 1, JSON.stringify(perms), nowIsoLocal()]
+    );
     this.persist();
-    const row = this.get('SELECT id, name, phone, role, pin, active, created_at FROM users WHERE id = ?', [id])!;
-    return { ...row, active: Boolean(row.active) };
+    const row = this.get<Record<string, unknown>>(
+      'SELECT id, name, phone, role, pin, active, permissions_json, created_at FROM users WHERE id = ?',
+      [id]
+    )!;
+    return this.formatUserRow(row, true);
+  }
+
+  updateUserPermissions(userId: number, permissions: Partial<UserPermissionsMap>): Record<string, unknown> {
+    const row = this.get<Record<string, unknown>>(
+      'SELECT id, name, phone, role, pin, active, permissions_json, created_at FROM users WHERE id = ?',
+      [userId]
+    );
+    if (!row) throw new Error('الحساب غير موجود');
+    const role = String(row.role);
+    const curPerms = normalizePermissions(role, String(row.permissions_json || ''), this.getDefaultWorkerPermissions());
+    const nextPerms = normalizePermissions(role, { ...curPerms, ...permissions }, curPerms);
+    this.db.run('UPDATE users SET permissions_json = ? WHERE id = ?', [JSON.stringify(nextPerms), userId]);
+    this.persist();
+    const updated = this.get<Record<string, unknown>>(
+      'SELECT id, name, phone, role, pin, active, permissions_json, created_at FROM users WHERE id = ?',
+      [userId]
+    )!;
+    return this.formatUserRow(updated, true);
   }
 
   deleteUser(id: number): void {
@@ -1121,14 +1326,38 @@ export class CafeDatabase {
   getOrder(id: number): Record<string, unknown> | undefined {
     const order = this.get('SELECT * FROM orders WHERE id = ?', [id]);
     if (!order) return undefined;
-    const items = this.all('SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC', [id]);
-    return { ...order, items };
+    const rawItems = this.all<Record<string, unknown>>(
+      'SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC',
+      [id]
+    );
+    const returnedByItem = this.all<{ order_item_id: number; qty: number }>(
+      `SELECT ri.order_item_id, COALESCE(SUM(ri.qty), 0) as qty
+       FROM return_items ri
+       JOIN returns r ON r.id = ri.return_id
+       WHERE r.order_id = ?
+       GROUP BY ri.order_item_id`,
+      [id]
+    );
+    const retMap = new Map(returnedByItem.map((r) => [Number(r.order_item_id), Number(r.qty || 0)]));
+    const items = rawItems.map((it) => {
+      const returnedQty = retMap.get(Number(it.id)) || 0;
+      const origQty = Number(it.qty || 0);
+      return {
+        ...it,
+        returned_qty: returnedQty,
+        remaining_qty: Math.max(0, roundMoney(origQty - returnedQty)),
+      };
+    });
+    const returns = this.listReturns({ order_id: id });
+    const returnedTotal = roundMoney(returns.reduce((s, r) => s + Number(r.total_refund || 0), 0));
+    return { ...order, items, returns, returned_total: returnedTotal };
   }
 
   listOrders(filter?: {
     from?: string;
     to?: string;
     shift_id?: number;
+    cashier_id?: number;
     search?: string;
     payment_method?: string;
     limit?: number;
@@ -1139,6 +1368,10 @@ export class CafeDatabase {
     if (filter?.shift_id) {
       where.push('shift_id = ?');
       params.push(filter.shift_id);
+    }
+    if (filter?.cashier_id) {
+      where.push('cashier_id = ?');
+      params.push(filter.cashier_id);
     }
     if (filter?.from) {
       where.push('created_at >= ?');
@@ -1153,19 +1386,389 @@ export class CafeDatabase {
       params.push(filter.payment_method);
     }
     if (filter?.search) {
-      where.push('(invoice_no LIKE ? OR customer_name LIKE ? OR notes LIKE ?)');
+      where.push('(invoice_no LIKE ? OR customer_name LIKE ? OR cashier_name LIKE ? OR notes LIKE ?)');
       const q = `%${filter.search}%`;
-      params.push(q, q, q);
+      params.push(q, q, q, q);
     }
 
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
     const limit = Math.min(500, Number(filter?.limit || 150));
     const orders = this.all(`SELECT * FROM orders ${whereSql} ORDER BY id DESC LIMIT ?`, [...params, limit]);
 
-    return orders.map((o) => ({
-      ...o,
-      items: this.all('SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC', [Number(o.id)]),
+    return orders.map((o) => {
+      const orderId = Number(o.id);
+      const rawItems = this.all<Record<string, unknown>>(
+        'SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC',
+        [orderId]
+      );
+      const retRows = this.all<{ order_item_id: number; qty: number }>(
+        `SELECT ri.order_item_id, COALESCE(SUM(ri.qty), 0) as qty
+         FROM return_items ri
+         JOIN returns r ON r.id = ri.return_id
+         WHERE r.order_id = ?
+         GROUP BY ri.order_item_id`,
+        [orderId]
+      );
+      const retMap = new Map(retRows.map((r) => [Number(r.order_item_id), Number(r.qty || 0)]));
+      const items = rawItems.map((it) => {
+        const returnedQty = retMap.get(Number(it.id)) || 0;
+        return {
+          ...it,
+          returned_qty: returnedQty,
+          remaining_qty: Math.max(0, roundMoney(Number(it.qty || 0) - returnedQty)),
+        };
+      });
+      const returnedTotal = roundMoney(
+        Number(
+          this.get<{ s: number }>('SELECT COALESCE(SUM(total_refund), 0) as s FROM returns WHERE order_id = ?', [
+            orderId,
+          ])?.s || 0
+        )
+      );
+      return {
+        ...o,
+        returned_total: returnedTotal,
+        items,
+      };
+    });
+  }
+
+  // ==================== RETURNS / REFUNDS ("الاسترجاع") ====================
+  private generateReturnNo(): string {
+    const seqRow = this.get<{ value: string }>("SELECT value FROM settings WHERE key = 'last_return_seq'");
+    const nextSeq = Number(seqRow?.value || 0) + 1;
+    this.db.run(
+      "INSERT INTO settings (key, value) VALUES ('last_return_seq', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      [String(nextSeq)]
+    );
+    const d = todayDateStr().replace(/-/g, '');
+    return `RET-${d}-${String(nextSeq).padStart(4, '0')}`;
+  }
+
+  getReturn(id: number): Record<string, unknown> | undefined {
+    const ret = this.get('SELECT * FROM returns WHERE id = ?', [id]);
+    if (!ret) return undefined;
+    const items = this.all('SELECT * FROM return_items WHERE return_id = ? ORDER BY id ASC', [id]);
+    return { ...ret, items };
+  }
+
+  listReturns(filter?: {
+    shift_id?: number;
+    order_id?: number;
+    cashier_id?: number;
+    from?: string;
+    to?: string;
+    limit?: number;
+  }): Array<Record<string, unknown>> {
+    const where: string[] = [];
+    const params: SqlValue[] = [];
+
+    if (filter?.shift_id) {
+      where.push('shift_id = ?');
+      params.push(filter.shift_id);
+    }
+    if (filter?.order_id) {
+      where.push('order_id = ?');
+      params.push(filter.order_id);
+    }
+    if (filter?.cashier_id) {
+      where.push('cashier_id = ?');
+      params.push(filter.cashier_id);
+    }
+    if (filter?.from) {
+      where.push('created_at >= ?');
+      params.push(filter.from.length === 10 ? `${filter.from} 00:00:00` : filter.from);
+    }
+    if (filter?.to) {
+      where.push('created_at <= ?');
+      params.push(filter.to.length === 10 ? `${filter.to} 23:59:59` : filter.to);
+    }
+
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const limit = Math.min(500, Number(filter?.limit || 150));
+    const rows = this.all(`SELECT * FROM returns ${whereSql} ORDER BY id DESC LIMIT ?`, [...params, limit]);
+    return rows.map((r) => ({
+      ...r,
+      items: this.all('SELECT * FROM return_items WHERE return_id = ? ORDER BY id ASC', [Number(r.id)]),
     }));
+  }
+
+  createReturn(input: CreateReturnInput): Record<string, unknown> {
+    const order = this.getOrder(input.order_id);
+    if (!order) throw new Error('الفاتورة غير موجودة');
+    if (order.status === 'voided') throw new Error('الفاتورة ملغاة مسبقاً ولا يمكن استرجاعها');
+    if (order.status === 'returned') throw new Error('تم استرجاع هذه الفاتورة بالكامل مسبقاً');
+    if (!input.items || input.items.length === 0) {
+      throw new Error('يرجى تحديد صنف واحد على الأقل للاسترجاع');
+    }
+
+    const orderItems = (order.items as Array<Record<string, unknown>>) || [];
+    const itemById = new Map(orderItems.map((i) => [Number(i.id), i]));
+
+    const orderSubtotal = Number(order.subtotal || 0);
+    const orderTotal = Number(order.total || 0);
+    const alreadyRefunded = Number(order.returned_total || 0);
+    const maxRefundableMoney = roundMoney(Math.max(0, orderTotal - alreadyRefunded));
+    const discountRatio = orderSubtotal > 0 ? orderTotal / orderSubtotal : 1;
+
+    const prepared: Array<{
+      order_item_id: number;
+      product_id: number;
+      product_name: string;
+      category_id: string;
+      category_name: string;
+      qty: number;
+      unit_price: number;
+      unit_cost: number;
+      line_refund: number;
+      line_cost: number;
+    }> = [];
+
+    for (const reqItem of input.items) {
+      const qty = roundMoney(Number(reqItem.qty || 0));
+      if (qty <= 0) continue;
+      const orig = itemById.get(Number(reqItem.order_item_id));
+      if (!orig) throw new Error('أحد الأصناف المحددة غير موجود في الفاتورة');
+      const remaining = Number(orig.remaining_qty ?? orig.qty);
+      if (qty > remaining + 0.001) {
+        throw new Error(`الكمية المطلوب استرجاعها من "${orig.product_name}" أكبر من الكمية المتبقية (${remaining})`);
+      }
+      const unitPrice = roundMoney(Number(orig.unit_price || 0) * discountRatio);
+      const unitCost = roundMoney(Number(orig.unit_cost || 0));
+      prepared.push({
+        order_item_id: Number(orig.id),
+        product_id: Number(orig.product_id),
+        product_name: String(orig.product_name),
+        category_id: String(orig.category_id || ''),
+        category_name: String(orig.category_name || ''),
+        qty,
+        unit_price: unitPrice,
+        unit_cost: unitCost,
+        line_refund: roundMoney(qty * unitPrice),
+        line_cost: roundMoney(qty * unitCost),
+      });
+    }
+
+    if (prepared.length === 0) {
+      throw new Error('يرجى تحديد كمية أكبر من صفر للاسترجاع');
+    }
+
+    // Determine whether all remaining items are now being returned
+    let allReturned = true;
+    const reqQtyMap = new Map(prepared.map((p) => [p.order_item_id, p.qty]));
+    for (const orig of orderItems) {
+      const rem = Number(orig.remaining_qty ?? orig.qty);
+      const nowRet = reqQtyMap.get(Number(orig.id)) || 0;
+      if (rem - nowRet > 0.001) {
+        allReturned = false;
+        break;
+      }
+    }
+
+    let totalRefund = roundMoney(prepared.reduce((s, p) => s + p.line_refund, 0));
+    if (allReturned) {
+      // Exact reconciliation on full return to avoid 0.01 rounding drift when discounts existed
+      totalRefund = maxRefundableMoney;
+    } else if (totalRefund > maxRefundableMoney) {
+      totalRefund = maxRefundableMoney;
+    }
+    const totalCostRefund = roundMoney(prepared.reduce((s, p) => s + p.line_cost, 0));
+
+    const shiftId = this.ensureOpenShift();
+    const returnNo = this.generateReturnNo();
+    const now = nowIsoLocal();
+    const reason = String(input.reason || 'استرجاع بناءً على طلب الزبون').trim();
+
+    const returnId = this.run(
+      `INSERT INTO returns
+        (return_no, order_id, invoice_no, shift_id, payment_method, total_refund, total_cost_refund,
+         reason, cashier_id, cashier_name, cashier_phone, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        returnNo,
+        input.order_id,
+        String(order.invoice_no),
+        shiftId,
+        String(order.payment_method || 'cash'),
+        totalRefund,
+        totalCostRefund,
+        reason,
+        input.cashier_id ?? null,
+        input.cashier_name || 'المدير',
+        input.cashier_phone || '',
+        now,
+      ]
+    );
+
+    for (const p of prepared) {
+      this.db.run(
+        `INSERT INTO return_items
+          (return_id, order_item_id, product_id, product_name, category_id, category_name,
+           qty, unit_price, unit_cost, line_refund, line_cost)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          returnId,
+          p.order_item_id,
+          p.product_id,
+          p.product_name,
+          p.category_id,
+          p.category_name,
+          p.qty,
+          p.unit_price,
+          p.unit_cost,
+          p.line_refund,
+          p.line_cost,
+        ]
+      );
+      // Restore stock for tracked items
+      this.db.run('UPDATE products SET stock_qty = stock_qty + ? WHERE id = ? AND track_stock = 1', [
+        p.qty,
+        p.product_id,
+      ]);
+    }
+
+    // Reverse customer debt if original order was on credit
+    if (order.payment_method === 'credit' && order.customer_id) {
+      this.db.run('UPDATE customers SET balance = MAX(0, ROUND(balance - ?, 2)) WHERE id = ?', [
+        totalRefund,
+        Number(order.customer_id),
+      ]);
+    }
+
+    const nextStatus = allReturned ? 'returned' : 'partially_returned';
+    this.db.run('UPDATE orders SET status = ? WHERE id = ?', [nextStatus, input.order_id]);
+
+    this.persist();
+    return this.getReturn(returnId)!;
+  }
+
+  // ==================== MOVEMENT SUMMARY ("الحركة") ====================
+  getMovementSummary(opts?: { shift_id?: number; cashier_id?: number | null }): Record<string, unknown> {
+    const shiftId = opts?.shift_id || this.ensureOpenShift();
+    const shift = this.get<Record<string, unknown>>('SELECT id, opened_at FROM shifts WHERE id = ?', [shiftId]);
+    const cashierId = opts?.cashier_id ?? null;
+
+    const orderWhere = cashierId
+      ? "shift_id = ? AND cashier_id = ? AND status IN ('completed', 'partially_returned', 'returned')"
+      : "shift_id = ? AND status IN ('completed', 'partially_returned', 'returned')";
+    const orderParams: SqlValue[] = cashierId ? [shiftId, cashierId] : [shiftId];
+
+    const salesAgg = this.get<Record<string, number>>(
+      `SELECT
+        COUNT(*) as orders_count,
+        COALESCE(SUM(total), 0) as gross_sales,
+        COALESCE(SUM(CASE WHEN payment_method = 'cash' THEN total ELSE 0 END), 0) as cash_sales,
+        COALESCE(SUM(CASE WHEN payment_method = 'card' THEN total ELSE 0 END), 0) as card_sales,
+        COALESCE(SUM(CASE WHEN payment_method = 'credit' THEN total ELSE 0 END), 0) as credit_sales
+       FROM orders WHERE ${orderWhere}`,
+      orderParams
+    )!;
+
+    const retWhere = cashierId ? 'shift_id = ? AND cashier_id = ?' : 'shift_id = ?';
+    const retParams: SqlValue[] = cashierId ? [shiftId, cashierId] : [shiftId];
+    const retAgg = this.get<Record<string, number>>(
+      `SELECT
+        COUNT(*) as returns_count,
+        COALESCE(SUM(total_refund), 0) as total_returns,
+        COALESCE(SUM(CASE WHEN payment_method = 'cash' THEN total_refund ELSE 0 END), 0) as cash_returns,
+        COALESCE(SUM(CASE WHEN payment_method = 'card' THEN total_refund ELSE 0 END), 0) as card_returns,
+        COALESCE(SUM(CASE WHEN payment_method = 'credit' THEN total_refund ELSE 0 END), 0) as credit_returns
+       FROM returns WHERE ${retWhere}`,
+      retParams
+    )!;
+
+    const soldRaw = this.all<Record<string, unknown>>(
+      `SELECT
+        oi.product_id,
+        oi.product_name,
+        COALESCE(NULLIF(oi.category_name, ''), 'أخرى') as category_name,
+        SUM(oi.qty) as qty,
+        ROUND(SUM(oi.line_total), 2) as revenue
+       FROM order_items oi
+       JOIN orders o ON o.id = oi.order_id
+       WHERE ${cashierId ? 'o.shift_id = ? AND o.cashier_id = ?' : 'o.shift_id = ?'}
+         AND o.status IN ('completed', 'partially_returned', 'returned')
+       GROUP BY oi.product_id, oi.product_name`,
+      orderParams
+    );
+
+    const retItemsRaw = this.all<Record<string, unknown>>(
+      `SELECT
+        ri.product_id,
+        SUM(ri.qty) as qty,
+        ROUND(SUM(ri.line_refund), 2) as refund
+       FROM return_items ri
+       JOIN returns r ON r.id = ri.return_id
+       WHERE ${cashierId ? 'r.shift_id = ? AND r.cashier_id = ?' : 'r.shift_id = ?'}
+       GROUP BY ri.product_id`,
+      retParams
+    );
+    const retItemMap = new Map(retItemsRaw.map((r) => [Number(r.product_id), r]));
+
+    const itemsSold = soldRaw
+      .map((s) => {
+        const ret = retItemMap.get(Number(s.product_id));
+        const qty = Number(s.qty || 0);
+        const retQty = Number(ret?.qty || 0);
+        const netQty = Math.max(0, roundMoney(qty - retQty));
+        const netRev = Math.max(0, roundMoney(Number(s.revenue || 0) - Number(ret?.refund || 0)));
+        return {
+          product_id: Number(s.product_id),
+          product_name: String(s.product_name),
+          category_name: String(s.category_name),
+          qty,
+          returned_qty: retQty,
+          net_qty: netQty,
+          net_revenue: netRev,
+        };
+      })
+      .sort((a, b) => b.net_qty - a.net_qty || b.net_revenue - a.net_revenue);
+
+    let scopeLabel = 'حركة الكافي الكاملة اليوم';
+    if (cashierId) {
+      const u = this.get<{ name: string }>('SELECT name FROM users WHERE id = ?', [cashierId]);
+      scopeLabel = u ? `حركة الموظف: ${u.name}` : 'حركة حسابي اليوم';
+    }
+
+    const grossSales = roundMoney(Number(salesAgg.gross_sales || 0));
+    const totalReturns = roundMoney(Number(retAgg.total_returns || 0));
+    const cashSales = roundMoney(Number(salesAgg.cash_sales || 0));
+    const cashReturns = roundMoney(Number(retAgg.cash_returns || 0));
+    const cardSales = roundMoney(Number(salesAgg.card_sales || 0));
+    const cardReturns = roundMoney(Number(retAgg.card_returns || 0));
+    const creditSales = roundMoney(Number(salesAgg.credit_sales || 0));
+    const creditReturns = roundMoney(Number(retAgg.credit_returns || 0));
+
+    return {
+      shift_id: shiftId,
+      shift_opened_at: String(shift?.opened_at || ''),
+      scope_label: scopeLabel,
+      orders_count: Number(salesAgg.orders_count || 0),
+      gross_sales: grossSales,
+      returns_count: Number(retAgg.returns_count || 0),
+      total_returns: totalReturns,
+      net_sales: roundMoney(grossSales - totalReturns),
+      cash_sales: cashSales,
+      cash_returns: cashReturns,
+      net_cash: roundMoney(cashSales - cashReturns),
+      card_sales: cardSales,
+      card_returns: cardReturns,
+      net_card: roundMoney(cardSales - cardReturns),
+      credit_sales: creditSales,
+      credit_returns: creditReturns,
+      net_credit: roundMoney(creditSales - creditReturns),
+      items_sold: itemsSold,
+      orders: this.listOrders({
+        shift_id: shiftId,
+        cashier_id: cashierId ?? undefined,
+        limit: 200,
+      }),
+      returns: this.listReturns({
+        shift_id: shiftId,
+        cashier_id: cashierId ?? undefined,
+        limit: 100,
+      }),
+    };
   }
 
   voidOrder(id: number, reason: string): Record<string, unknown> {
@@ -1371,7 +1974,20 @@ export class CafeDatabase {
         COALESCE(SUM(CASE WHEN payment_method = 'card' THEN total ELSE 0 END), 0) as card_sales,
         COALESCE(SUM(CASE WHEN payment_method = 'credit' THEN total ELSE 0 END), 0) as credit_sales
       FROM orders
-      WHERE shift_id = ? AND status = 'completed'`,
+      WHERE shift_id = ? AND status IN ('completed', 'partially_returned', 'returned')`,
+      [shiftId]
+    )!;
+
+    const retAgg = this.get<Record<string, number>>(
+      `SELECT
+        COUNT(*) as returns_count,
+        COALESCE(SUM(total_refund), 0) as total_returns,
+        COALESCE(SUM(total_cost_refund), 0) as total_cost_refund,
+        COALESCE(SUM(CASE WHEN payment_method = 'cash' THEN total_refund ELSE 0 END), 0) as cash_returns,
+        COALESCE(SUM(CASE WHEN payment_method = 'card' THEN total_refund ELSE 0 END), 0) as card_returns,
+        COALESCE(SUM(CASE WHEN payment_method = 'credit' THEN total_refund ELSE 0 END), 0) as credit_returns
+      FROM returns
+      WHERE shift_id = ?`,
       [shiftId]
     )!;
 
@@ -1443,7 +2059,7 @@ export class CafeDatabase {
       [shiftId]
     );
 
-    const cashiers = this.all<Record<string, unknown>>(
+    const cashiersRaw = this.all<Record<string, unknown>>(
       `SELECT
         COALESCE(NULLIF(cashier_name, ''), 'غير محدد') as cashier_name,
         COALESCE(cashier_phone, '') as cashier_phone,
@@ -1453,25 +2069,60 @@ export class CafeDatabase {
         ROUND(COALESCE(SUM(CASE WHEN payment_method = 'credit' THEN total ELSE 0 END), 0), 2) as credit_sales,
         ROUND(COALESCE(SUM(total), 0), 2) as total_sales
        FROM orders
-       WHERE shift_id = ? AND status = 'completed'
+       WHERE shift_id = ? AND status IN ('completed', 'partially_returned', 'returned')
        GROUP BY cashier_name, cashier_phone
        ORDER BY total_sales DESC`,
       [shiftId]
     );
 
+    const cashierReturns = this.all<Record<string, unknown>>(
+      `SELECT
+        COALESCE(NULLIF(cashier_name, ''), 'غير محدد') as cashier_name,
+        COALESCE(cashier_phone, '') as cashier_phone,
+        ROUND(COALESCE(SUM(total_refund), 0), 2) as returns_total,
+        ROUND(COALESCE(SUM(CASE WHEN payment_method = 'cash' THEN total_refund ELSE 0 END), 0), 2) as cash_returns
+       FROM returns
+       WHERE shift_id = ?
+       GROUP BY cashier_name, cashier_phone`,
+      [shiftId]
+    );
+    const crMap = new Map(cashierReturns.map((r) => [`${r.cashier_name}|${r.cashier_phone}`, r]));
+
+    const cashiers = cashiersRaw.map((c) => {
+      const cr = crMap.get(`${c.cashier_name}|${c.cashier_phone}`);
+      const retTotal = roundMoney(Number(cr?.returns_total || 0));
+      const cashRet = roundMoney(Number(cr?.cash_returns || 0));
+      const cashGross = roundMoney(Number(c.cash_sales || 0));
+      const totalGross = roundMoney(Number(c.total_sales || 0));
+      return {
+        ...c,
+        returns_total: retTotal,
+        cash_sales: roundMoney(cashGross - cashRet),
+        net_cash: roundMoney(cashGross - cashRet),
+        total_sales: roundMoney(totalGross - retTotal),
+        net_sales: roundMoney(totalGross - retTotal),
+      };
+    });
+
     const expenses = this.listExpenses({ shift_id: shiftId });
 
     const openingCash = roundMoney(Number(shift.opening_cash || 0));
-    const totalSales = roundMoney(Number(salesAgg.total_sales || 0));
-    const totalCost = roundMoney(Number(salesAgg.total_cost || 0));
+    const totalReturns = roundMoney(Number(retAgg.total_returns || 0));
+    const totalCostRefund = roundMoney(Number(retAgg.total_cost_refund || 0));
+    const cashReturns = roundMoney(Number(retAgg.cash_returns || 0));
+    const cardReturns = roundMoney(Number(retAgg.card_returns || 0));
+    const creditReturns = roundMoney(Number(retAgg.credit_returns || 0));
+
+    const totalSales = roundMoney(Number(salesAgg.total_sales || 0) - totalReturns);
+    const totalCost = roundMoney(Math.max(0, Number(salesAgg.total_cost || 0) - totalCostRefund));
     const grossProfit = roundMoney(totalSales - totalCost);
     const totalExpenses = roundMoney(Number(expAgg.total_expenses || 0));
     const cashExpenses = roundMoney(Number(expAgg.cash_expenses || 0));
     const externalExpenses = roundMoney(Number(expAgg.external_expenses || 0));
     const totalDiscounts = roundMoney(Number(salesAgg.total_discounts || 0));
-    const cashSales = roundMoney(Number(salesAgg.cash_sales || 0));
-    const cardSales = roundMoney(Number(salesAgg.card_sales || 0));
-    const creditSales = roundMoney(Number(salesAgg.credit_sales || 0));
+    const cashSales = roundMoney(Number(salesAgg.cash_sales || 0) - cashReturns);
+    const cardSales = roundMoney(Number(salesAgg.card_sales || 0) - cardReturns);
+    const creditSales = roundMoney(Number(salesAgg.credit_sales || 0) - creditReturns);
     const debtPaymentsCash = roundMoney(Number(debtAgg.debt_payments_cash || 0));
     const debtPaymentsCard = roundMoney(Number(debtAgg.debt_payments_card || 0));
     const netProfit = roundMoney(totalSales - totalCost - totalExpenses);
@@ -1509,6 +2160,9 @@ export class CafeDatabase {
       profit_margin: profitMargin,
       orders_count: Number(salesAgg.orders_count || 0),
       voided_count: voidedCount,
+      returns_count: Number(retAgg.returns_count || 0),
+      total_returns: totalReturns,
+      cash_returns: cashReturns,
       items_without_cost_count: noCostCount,
       notes: String(shift.notes || ''),
       categories,
@@ -1654,7 +2308,19 @@ export class CafeDatabase {
         COALESCE(SUM(CASE WHEN payment_method = 'card' THEN total ELSE 0 END), 0) as card_sales,
         COALESCE(SUM(CASE WHEN payment_method = 'credit' THEN total ELSE 0 END), 0) as credit_sales
       FROM orders
-      WHERE status = 'completed' AND created_at >= ? AND created_at <= ?`,
+      WHERE status IN ('completed', 'partially_returned', 'returned') AND created_at >= ? AND created_at <= ?`,
+      [from, to]
+    )!;
+
+    const retAgg = this.get<Record<string, number>>(
+      `SELECT
+        COALESCE(SUM(total_refund), 0) as total_returns,
+        COALESCE(SUM(total_cost_refund), 0) as total_cost_refund,
+        COALESCE(SUM(CASE WHEN payment_method = 'cash' THEN total_refund ELSE 0 END), 0) as cash_returns,
+        COALESCE(SUM(CASE WHEN payment_method = 'card' THEN total_refund ELSE 0 END), 0) as card_returns,
+        COALESCE(SUM(CASE WHEN payment_method = 'credit' THEN total_refund ELSE 0 END), 0) as credit_returns
+      FROM returns
+      WHERE created_at >= ? AND created_at <= ?`,
       [from, to]
     )!;
 
@@ -1763,8 +2429,8 @@ export class CafeDatabase {
       [from, to]
     );
 
-    const totalSales = roundMoney(Number(agg.total_sales || 0));
-    const totalCost = roundMoney(Number(agg.total_cost || 0));
+    const totalSales = roundMoney(Number(agg.total_sales || 0) - Number(retAgg.total_returns || 0));
+    const totalCost = roundMoney(Math.max(0, Number(agg.total_cost || 0) - Number(retAgg.total_cost_refund || 0)));
     const grossProfit = roundMoney(totalSales - totalCost);
     const netProfit = roundMoney(totalSales - totalCost - totalExpenses);
     const ordersCount = Number(agg.orders_count || 0);
@@ -1780,9 +2446,9 @@ export class CafeDatabase {
       profit_margin: totalSales > 0 ? roundMoney((netProfit / totalSales) * 100) : 0,
       orders_count: ordersCount,
       avg_order_value: ordersCount > 0 ? roundMoney(totalSales / ordersCount) : 0,
-      cash_sales: roundMoney(Number(agg.cash_sales || 0)),
-      card_sales: roundMoney(Number(agg.card_sales || 0)),
-      credit_sales: roundMoney(Number(agg.credit_sales || 0)),
+      cash_sales: roundMoney(Number(agg.cash_sales || 0) - Number(retAgg.cash_returns || 0)),
+      card_sales: roundMoney(Number(agg.card_sales || 0) - Number(retAgg.card_returns || 0)),
+      credit_sales: roundMoney(Number(agg.credit_sales || 0) - Number(retAgg.credit_returns || 0)),
       daily_series: dailySeries,
       hourly_series: hourlyRaw.map((h) => ({
         hour: Number(h.hour),

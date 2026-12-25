@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ShoppingCart,
+  Activity,
   Package,
   Calculator,
   ReceiptText,
@@ -26,10 +27,12 @@ import type {
   ShiftSummary,
   UpdateStatus,
   UserAccount,
+  UserPermissions,
 } from './types/pos';
 import { api } from './lib/api';
 import { fmtMoney } from './lib/format';
 import { PosPage } from './pages/PosPage';
+import { MovementPage } from './pages/MovementPage';
 import { ProductsPage } from './pages/ProductsPage';
 import { ClosingPage } from './pages/ClosingPage';
 import { ExpensesPage } from './pages/ExpensesPage';
@@ -37,9 +40,10 @@ import { CustomersPage } from './pages/CustomersPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { ProductModal } from './components/ProductModal';
+import { ReturnModal } from './components/ReturnModal';
 import { AuthScreen } from './components/AuthScreen';
 
-type PageId = 'pos' | 'products' | 'closing' | 'expenses' | 'customers' | 'reports' | 'settings';
+type PageId = 'pos' | 'movement' | 'products' | 'closing' | 'expenses' | 'customers' | 'reports' | 'settings';
 
 interface ToastState {
   id: number;
@@ -63,6 +67,17 @@ const DEFAULT_APP_SETTINGS: AppSettings = {
   github_repo: 'kafi-alkhat-pos',
 };
 
+const FALLBACK_PERMISSIONS: UserPermissions = {
+  can_sell: true,
+  can_view_movement: true,
+  can_refund: true,
+  can_view_products: false,
+  can_view_closing: false,
+  can_view_expenses: false,
+  can_view_customers: false,
+  can_view_reports: false,
+};
+
 export default function App() {
   const [page, setPage] = useState<PageId>('pos');
   const [loading, setLoading] = useState(true);
@@ -74,15 +89,19 @@ export default function App() {
   const [heldOrders, setHeldOrders] = useState<HeldOrder[]>([]);
   const [activeShift, setActiveShift] = useState<ShiftSummary | null>(null);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+  const [refreshTrigger, setRefreshTrigger] = useState(0);
 
   // Mandatory Authentication Session
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
-  const [hasDefaultAdmin, setHasDefaultAdmin] = useState(false);
 
-  // Global Product Add/Edit Modal (Admin only)
+  // Global Product Add/Edit Modal
   const [productModalOpen, setProductModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [modalDefaultCategory, setModalDefaultCategory] = useState<string | undefined>(undefined);
+
+  // Global Return / Refund Modal ("الاسترجاع")
+  const [returnModalOpen, setReturnModalOpen] = useState(false);
+  const [returnOrderId, setReturnOrderId] = useState<number | null>(null);
 
   // Toast
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -97,6 +116,7 @@ export default function App() {
 
   const loadWorkspaceData = useCallback(async (user: UserAccount): Promise<void> => {
     const isAdmin = user.role === 'admin';
+    const perms = user.permissions || FALLBACK_PERMISSIONS;
     const [s, info, cats, prods, custs, held, upd] = await Promise.all([
       api.getSettings(),
       api.appInfo(),
@@ -114,13 +134,13 @@ export default function App() {
     setHeldOrders(held);
     setUpdateStatus(upd);
 
-    if (isAdmin) {
+    if (isAdmin || perms.can_view_closing) {
       const shift = await api.getActiveShift();
       setActiveShift(shift);
     } else {
       setActiveShift(null);
-      setPage('pos');
     }
+    setRefreshTrigger((n) => n + 1);
   }, []);
 
   const refreshAll = useCallback(async (): Promise<void> => {
@@ -141,7 +161,6 @@ export default function App() {
         setSettings(s);
         setAppInfo(info);
         setUpdateStatus(upd);
-        setHasDefaultAdmin(session.hasDefaultAdmin);
 
         if (session.user) {
           setCurrentUser(session.user);
@@ -180,7 +199,7 @@ export default function App() {
     showToast(
       user.role === 'admin'
         ? `مرحباً ${user.name} — تم الدخول بصلاحية المدير الكاملة`
-        : `مرحباً ${user.name} — تم تسجيل الدخول إلى الكاشير بنجاح`,
+        : `مرحباً ${user.name} — تم تسجيل الدخول بنجاح`,
       'success'
     );
   };
@@ -188,27 +207,24 @@ export default function App() {
   const handleLogout = async () => {
     try {
       await api.logout();
-      const session = await api.getAuthSession();
-      setHasDefaultAdmin(session.hasDefaultAdmin);
     } catch {
       // ignore
     }
     setCurrentUser(null);
     setActiveShift(null);
     setProductModalOpen(false);
+    setReturnModalOpen(false);
     setPage('pos');
     showToast('تم تسجيل الخروج بنجاح — يمكن للعامل التالي الدخول الآن', 'info');
   };
 
   const handleOpenNewProduct = (defaultCategoryId?: string) => {
-    if (currentUser?.role !== 'admin') return;
     setEditingProduct(null);
     setModalDefaultCategory(defaultCategoryId);
     setProductModalOpen(true);
   };
 
   const handleEditProduct = (prod: Product) => {
-    if (currentUser?.role !== 'admin') return;
     setEditingProduct(prod);
     setModalDefaultCategory(prod.category_id);
     setProductModalOpen(true);
@@ -218,6 +234,11 @@ export default function App() {
     await api.saveProduct(payload);
     await refreshAll();
     showToast(payload.id ? 'تم تحديث بيانات المنتج بنجاح' : 'تمت إضافة المنتج الجديد للمنيو بنجاح', 'success');
+  };
+
+  const handleOpenReturn = (orderId?: number) => {
+    setReturnOrderId(orderId ?? null);
+    setReturnModalOpen(true);
   };
 
   if (loading) {
@@ -230,18 +251,24 @@ export default function App() {
     );
   }
 
-  // MANDATORY LOGIN GATE: Nobody can enter or sell without signing into their account!
   if (!currentUser) {
-    return (
-      <AuthScreen
-        cafeName={settings.cafe_name}
-        hasDefaultAdmin={hasDefaultAdmin}
-        onAuthenticated={handleAuthenticated}
-      />
-    );
+    return <AuthScreen cafeName={settings.cafe_name} onAuthenticated={handleAuthenticated} />;
   }
 
   const isAdmin = currentUser.role === 'admin';
+  const perms: UserPermissions = isAdmin
+    ? {
+        can_sell: true,
+        can_view_movement: true,
+        can_refund: true,
+        can_view_products: true,
+        can_view_closing: true,
+        can_view_expenses: true,
+        can_view_customers: true,
+        can_view_reports: true,
+      }
+    : currentUser.permissions || FALLBACK_PERMISSIONS;
+
   const cashierName = currentUser.name;
   const cashierPhone = currentUser.phone;
   const currency = settings.currency || 'د.ل';
@@ -251,25 +278,64 @@ export default function App() {
     label: string;
     icon: React.ReactNode;
     badge?: string | number;
-    adminOnly?: boolean;
+    allowed: boolean;
   }> = [
-    { id: 'pos', label: 'الكاشير (البيع)', icon: <ShoppingCart className="w-5 h-5" />, badge: heldOrders.length || undefined },
-    { id: 'products', label: 'المنتجات والجملة', icon: <Package className="w-5 h-5" />, badge: products.length, adminOnly: true },
-    { id: 'closing', label: 'تقفيلة اليوم', icon: <Calculator className="w-5 h-5" />, adminOnly: true },
-    { id: 'expenses', label: 'المصاريف', icon: <ReceiptText className="w-5 h-5" />, adminOnly: true },
+    {
+      id: 'pos',
+      label: 'المبيع (الكاشير)',
+      icon: <ShoppingCart className="w-5 h-5" />,
+      badge: heldOrders.length || undefined,
+      allowed: true,
+    },
+    {
+      id: 'movement',
+      label: 'الحركة',
+      icon: <Activity className="w-5 h-5" />,
+      allowed: perms.can_view_movement,
+    },
+    {
+      id: 'products',
+      label: 'المنتجات والجملة',
+      icon: <Package className="w-5 h-5" />,
+      badge: products.length,
+      allowed: perms.can_view_products,
+    },
+    {
+      id: 'closing',
+      label: 'تقفيلة اليوم',
+      icon: <Calculator className="w-5 h-5" />,
+      allowed: perms.can_view_closing,
+    },
+    {
+      id: 'expenses',
+      label: 'المصاريف',
+      icon: <ReceiptText className="w-5 h-5" />,
+      allowed: perms.can_view_expenses,
+    },
     {
       id: 'customers',
       label: 'الديون (على الحساب)',
       icon: <BookUser className="w-5 h-5" />,
       badge: customers.filter((c) => c.balance > 0).length || undefined,
-      adminOnly: true,
+      allowed: perms.can_view_customers,
     },
-    { id: 'reports', label: 'الفواتير والتقارير', icon: <BarChart3 className="w-5 h-5" />, adminOnly: true },
-    { id: 'settings', label: 'الإعدادات والحسابات', icon: <Settings className="w-5 h-5" />, adminOnly: true },
+    {
+      id: 'reports',
+      label: 'الفواتير والتقارير',
+      icon: <BarChart3 className="w-5 h-5" />,
+      allowed: perms.can_view_reports,
+    },
+    {
+      id: 'settings',
+      label: 'الإعدادات والصلاحيات',
+      icon: <Settings className="w-5 h-5" />,
+      allowed: isAdmin,
+    },
   ];
 
-  const visibleNavItems = allNavItems.filter((item) => !item.adminOnly || isAdmin);
-  const activePage: PageId = !isAdmin ? 'pos' : page;
+  const visibleNavItems = allNavItems.filter((item) => item.allowed);
+  const allowedIds = new Set(visibleNavItems.map((i) => i.id));
+  const activePage: PageId = allowedIds.has(page) ? page : 'pos';
 
   return (
     <div className="h-screen w-screen flex overflow-hidden bg-[#FAF6F0] dark:bg-[#140D09] text-[#1C130E] dark:text-[#FAF6F0]">
@@ -313,8 +379,8 @@ export default function App() {
             )}
           </div>
 
-          {/* Live Shift Mini Ticker — ADMIN ONLY! */}
-          {isAdmin && activeShift && (
+          {/* Live Shift Mini Ticker — Only for users with Closing permission */}
+          {perms.can_view_closing && activeShift && (
             <button
               type="button"
               onClick={() => setPage('closing')}
@@ -373,12 +439,6 @@ export default function App() {
               </button>
             );
           })}
-
-          {!isAdmin && (
-            <div className="mt-4 p-3 rounded-xl bg-white/5 border border-white/10 text-[11px] text-[#E5D1B8]/80 leading-relaxed">
-              صلاحية هذا الحساب مخصصة <strong>للبيع في الكاشير فقط</strong>. عند انتهاء ورديتك اضغط «تسجيل الخروج» ليتمكن العامل التالي من الدخول بحسابه.
-            </div>
-          )}
         </nav>
 
         {/* Bottom Footer: Update + Logout + Version */}
@@ -405,7 +465,7 @@ export default function App() {
 
           <div className="flex items-center justify-between px-1 text-[#E5D1B8]/60 text-[11px]">
             <span>{settings.cafe_name}</span>
-            <span className="font-mono">v{appInfo?.version || '1.1.0'}</span>
+            <span className="font-mono">v{appInfo?.version || '1.2.0'}</span>
           </div>
         </div>
       </aside>
@@ -422,15 +482,29 @@ export default function App() {
             cashierName={cashierName}
             cashierPhone={cashierPhone}
             isAdmin={isAdmin}
+            permissions={perms}
             onLogout={handleLogout}
+            onOpenReturn={() => handleOpenReturn(undefined)}
+            onGoToMovement={() => perms.can_view_movement && setPage('movement')}
             onOpenNewProduct={handleOpenNewProduct}
-            onGoToClosing={() => isAdmin && setPage('closing')}
+            onGoToClosing={() => perms.can_view_closing && setPage('closing')}
             onDataChanged={refreshAll}
             onToast={showToast}
           />
         )}
 
-        {isAdmin && activePage === 'products' && (
+        {perms.can_view_movement && activePage === 'movement' && (
+          <MovementPage
+            currency={currency}
+            isAdmin={isAdmin}
+            canRefund={perms.can_refund}
+            onOpenReturn={handleOpenReturn}
+            onToast={showToast}
+            refreshTrigger={refreshTrigger}
+          />
+        )}
+
+        {perms.can_view_products && activePage === 'products' && (
           <ProductsPage
             categories={categories}
             products={products}
@@ -442,7 +516,7 @@ export default function App() {
           />
         )}
 
-        {isAdmin && activePage === 'closing' && (
+        {perms.can_view_closing && activePage === 'closing' && (
           <ClosingPage
             activeShift={activeShift}
             currency={currency}
@@ -453,7 +527,7 @@ export default function App() {
           />
         )}
 
-        {isAdmin && activePage === 'expenses' && (
+        {perms.can_view_expenses && activePage === 'expenses' && (
           <ExpensesPage
             activeShiftId={activeShift?.id ?? null}
             currency={currency}
@@ -463,7 +537,7 @@ export default function App() {
           />
         )}
 
-        {isAdmin && activePage === 'customers' && (
+        {perms.can_view_customers && activePage === 'customers' && (
           <CustomersPage
             customers={customers}
             cafeName={settings.cafe_name}
@@ -474,8 +548,13 @@ export default function App() {
           />
         )}
 
-        {isAdmin && activePage === 'reports' && (
-          <ReportsPage currency={currency} onDataChanged={refreshAll} onToast={showToast} />
+        {perms.can_view_reports && activePage === 'reports' && (
+          <ReportsPage
+            currency={currency}
+            onOpenReturn={handleOpenReturn}
+            onDataChanged={refreshAll}
+            onToast={showToast}
+          />
         )}
 
         {isAdmin && activePage === 'settings' && (
@@ -490,8 +569,8 @@ export default function App() {
         )}
       </main>
 
-      {/* Global Add/Edit Product Modal (Admin Only) */}
-      {isAdmin && (
+      {/* Global Add/Edit Product Modal */}
+      {perms.can_view_products && (
         <ProductModal
           open={productModalOpen}
           categories={categories}
@@ -500,6 +579,18 @@ export default function App() {
           currency={currency}
           onClose={() => setProductModalOpen(false)}
           onSave={handleSaveProduct}
+        />
+      )}
+
+      {/* Global Return / Refund Modal ("الاسترجاع") */}
+      {perms.can_refund && (
+        <ReturnModal
+          open={returnModalOpen}
+          initialOrderId={returnOrderId}
+          currency={currency}
+          onClose={() => setReturnModalOpen(false)}
+          onCompleted={refreshAll}
+          onToast={showToast}
         />
       )}
 

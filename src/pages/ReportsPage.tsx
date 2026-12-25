@@ -8,34 +8,47 @@ import {
   Search,
   Clock,
   TrendingUp,
+  RotateCcw,
 } from 'lucide-react';
-import type { AnalyticsReport, Order } from '../types/pos';
+import type { AnalyticsReport, Order, PublicUserAccount } from '../types/pos';
 import { daysAgoIso, fmtDateTime, fmtMoney, paymentLabel, todayIso } from '../lib/format';
 import { api } from '../lib/api';
 
 interface ReportsPageProps {
   currency: string;
+  onOpenReturn: (orderId: number) => void;
   onDataChanged: () => Promise<void>;
   onToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
-export const ReportsPage: React.FC<ReportsPageProps> = ({ currency, onDataChanged, onToast }) => {
+export const ReportsPage: React.FC<ReportsPageProps> = ({ currency, onOpenReturn, onDataChanged, onToast }) => {
   const [tab, setTab] = useState<'analytics' | 'invoices'>('analytics');
   const [fromDate, setFromDate] = useState(daysAgoIso(6));
   const [toDate, setToDate] = useState(todayIso());
   const [report, setReport] = useState<AnalyticsReport | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [workers, setWorkers] = useState<PublicUserAccount[]>([]);
+  const [workerFilter, setWorkerFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [payFilter, setPayFilter] = useState('all');
 
   const loadData = async () => {
     try {
-      const [rep, ord] = await Promise.all([
+      const [rep, ord, pubs] = await Promise.all([
         api.getAnalytics(fromDate, toDate),
-        api.listOrders({ from: fromDate, to: toDate, search: search.trim(), payment_method: payFilter, limit: 250 }),
+        api.listOrders({
+          from: fromDate,
+          to: toDate,
+          cashier_id: workerFilter !== 'all' ? Number(workerFilter) : undefined,
+          search: search.trim(),
+          payment_method: payFilter,
+          limit: 250,
+        }),
+        api.listPublicUsers(),
       ]);
       setReport(rep);
       setOrders(ord);
+      setWorkers(pubs);
     } catch (err: unknown) {
       onToast(err instanceof Error ? err.message : 'تعذر تحميل التقارير', 'error');
     }
@@ -43,7 +56,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ currency, onDataChange
 
   useEffect(() => {
     loadData();
-  }, [fromDate, toDate, payFilter]);
+  }, [fromDate, toDate, payFilter, workerFilter]);
 
   const setQuickRange = (days: number) => {
     setFromDate(days === 0 ? todayIso() : daysAgoIso(days));
@@ -332,6 +345,19 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ currency, onDataChange
               />
             </div>
             <select
+              value={workerFilter}
+              onChange={(e) => setWorkerFilter(e.target.value)}
+              className="px-3.5 py-2 rounded-xl bg-white dark:bg-[#231812] border border-[#E5D1B8] dark:border-[#3D2B20] text-xs font-bold"
+            >
+              <option value="all">جميع الموظفين</option>
+              {workers.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.role === 'admin' ? '👑 ' : '👤 '}
+                  {w.name}
+                </option>
+              ))}
+            </select>
+            <select
               value={payFilter}
               onChange={(e) => setPayFilter(e.target.value)}
               className="px-3.5 py-2 rounded-xl bg-white dark:bg-[#231812] border border-[#E5D1B8] dark:border-[#3D2B20] text-xs font-bold"
@@ -356,6 +382,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ currency, onDataChange
                 <tr>
                   <th className="py-3 px-4">الفاتورة</th>
                   <th className="py-3 px-3">التاريخ</th>
+                  <th className="py-3 px-3">البائع</th>
                   <th className="py-3 px-3">الأصناف</th>
                   <th className="py-3 px-3">الدفع</th>
                   <th className="py-3 px-3">الإجمالي</th>
@@ -367,7 +394,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ currency, onDataChange
               <tbody className="divide-y divide-[#F2E8DA] dark:divide-[#34241A] text-xs">
                 {orders.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="py-12 text-center opacity-60 font-bold text-sm">
+                    <td colSpan={9} className="py-12 text-center opacity-60 font-bold text-sm">
                       لا توجد فواتير مطابقة
                     </td>
                   </tr>
@@ -387,11 +414,19 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ currency, onDataChange
                         </div>
                       </td>
                       <td className="py-2.5 px-3 tabular-nums">{fmtDateTime(o.created_at)}</td>
-                      <td className="py-2.5 px-3 max-w-[260px]">
+                      <td className="py-2.5 px-3 font-extrabold">{o.cashier_name}</td>
+                      <td className="py-2.5 px-3 max-w-[240px]">
                         {(o.items || []).map((i) => `${i.product_name} ×${i.qty}`).join('، ')}
                       </td>
                       <td className="py-2.5 px-3 font-bold">{paymentLabel(o.payment_method)}</td>
-                      <td className="py-2.5 px-3 font-black text-sm tabular-nums">{fmtMoney(o.total, currency)}</td>
+                      <td className="py-2.5 px-3 tabular-nums">
+                        <div className="font-black text-sm">{fmtMoney(o.total, currency)}</div>
+                        {(o.returned_total || 0) > 0 && (
+                          <div className="text-[11px] font-bold text-red-600">
+                            مسترجع: −{fmtMoney(o.returned_total, currency)}
+                          </div>
+                        )}
+                      </td>
                       <td className="py-2.5 px-3 font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums">
                         {fmtMoney(o.profit, currency)}
                       </td>
@@ -400,10 +435,18 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ currency, onDataChange
                           className={`px-2 py-0.5 rounded-full font-bold ${
                             o.status === 'completed'
                               ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                              : 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300'
+                              : o.status === 'partially_returned'
+                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                : 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300'
                           }`}
                         >
-                          {o.status === 'completed' ? 'مكتملة' : 'ملغاة'}
+                          {o.status === 'completed'
+                            ? 'مكتملة'
+                            : o.status === 'partially_returned'
+                              ? 'مسترجع جزئياً'
+                              : o.status === 'returned'
+                                ? 'مسترجع'
+                                : 'ملغاة'}
                         </span>
                       </td>
                       <td className="py-2.5 px-4">
@@ -416,12 +459,22 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ currency, onDataChange
                           >
                             <Printer className="w-4 h-4" />
                           </button>
+                          {(o.status === 'completed' || o.status === 'partially_returned') && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenReturn(o.id)}
+                              className="p-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-700 hover:bg-amber-600 hover:text-white transition"
+                              title="استرجاع أصناف من الفاتورة"
+                            >
+                              <RotateCcw className="w-4 h-4" />
+                            </button>
+                          )}
                           {o.status === 'completed' && (
                             <button
                               type="button"
                               onClick={() => handleVoidOrder(o)}
                               className="p-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 text-red-600 hover:bg-red-600 hover:text-white transition"
-                              title="إلغاء / استرجاع الفاتورة"
+                              title="إلغاء كامل الفاتورة"
                             >
                               <Ban className="w-4 h-4" />
                             </button>

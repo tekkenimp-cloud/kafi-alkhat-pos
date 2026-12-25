@@ -1,10 +1,11 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import fs from 'fs';
 import path from 'path';
-import { CafeDatabase } from './db/database';
+import { CafeDatabase, UserPermissionsMap } from './db/database';
 import {
   buildCustomerReceiptHtml,
   buildKitchenTicketHtml,
+  buildReturnReceiptHtml,
   buildShiftClosingHtml,
 } from './services/printTemplates';
 import {
@@ -24,6 +25,7 @@ interface SessionUser {
   phone: string;
   role: 'admin' | 'cashier';
   active: boolean;
+  permissions: UserPermissionsMap;
   created_at: string;
 }
 
@@ -31,17 +33,38 @@ let mainWindow: BrowserWindow | null = null;
 let db: CafeDatabase;
 let currentSessionUser: SessionUser | null = null;
 
+function refreshCurrentSession(): SessionUser | null {
+  if (!currentSessionUser) return null;
+  const fresh = db.getUserById(currentSessionUser.id) as unknown as SessionUser | null;
+  if (!fresh || !fresh.active) {
+    currentSessionUser = null;
+    return null;
+  }
+  currentSessionUser = fresh;
+  return currentSessionUser;
+}
+
 function requireAuth(): SessionUser {
-  if (!currentSessionUser) {
+  const user = refreshCurrentSession();
+  if (!user) {
     throw new Error('يرجى تسجيل الدخول بحسابك أولاً قبل استخدام المنظومة');
   }
-  return currentSessionUser;
+  return user;
 }
 
 function requireAdmin(): SessionUser {
   const user = requireAuth();
   if (user.role !== 'admin') {
     throw new Error('هذه الميزة مخصصة لمدير وصاحب الكافي فقط');
+  }
+  return user;
+}
+
+function requirePermission(perm: keyof UserPermissionsMap): SessionUser {
+  const user = requireAuth();
+  if (user.role === 'admin') return user;
+  if (!user.permissions?.[perm]) {
+    throw new Error('ليس لديك صلاحية للوصول إلى هذه الميزة — يمكن للمدير تفعيلها من الإعدادات');
   }
   return user;
 }
@@ -148,8 +171,8 @@ function registerIpcHandlers(): void {
   handle('auth:session', () => {
     const s = db.getSettings();
     return {
-      user: currentSessionUser,
-      hasDefaultAdmin: db.hasDefaultAdminCredentials(),
+      user: refreshCurrentSession(),
+      hasDefaultAdmin: false, // Never expose credentials on login screen
       cafeName: String(s.cafe_name || 'كافي الخط'),
     };
   });
@@ -173,7 +196,7 @@ function registerIpcHandlers(): void {
     return true;
   });
 
-  // ==================== ADMIN-ONLY SETTINGS & USERS ====================
+  // ==================== ADMIN-ONLY SETTINGS & USERS & PERMISSIONS ====================
   handle('settings:update', (partial: Record<string, unknown>) => {
     requireAdmin();
     const updated = db.updateSettings(partial);
@@ -190,6 +213,18 @@ function registerIpcHandlers(): void {
     requireAdmin();
     return db.saveUser(u);
   });
+  handle('users:updatePermissions', (userId: number, perms: Partial<UserPermissionsMap>) => {
+    requireAdmin();
+    return db.updateUserPermissions(userId, perms);
+  });
+  handle('users:getDefaultPermissions', () => {
+    requireAdmin();
+    return db.getDefaultWorkerPermissions();
+  });
+  handle('users:updateDefaultPermissions', (perms: Partial<UserPermissionsMap>) => {
+    requireAdmin();
+    return db.updateDefaultWorkerPermissions(perms);
+  });
   handle('users:delete', (id: number) => {
     requireAdmin();
     return db.deleteUser(id);
@@ -201,37 +236,36 @@ function registerIpcHandlers(): void {
     return db.listCategories();
   });
   handle('categories:save', (c: Parameters<CafeDatabase['saveCategory']>[0]) => {
-    requireAdmin();
+    requirePermission('can_view_products');
     return db.saveCategory(c);
   });
   handle('categories:delete', (id: string) => {
-    requireAdmin();
+    requirePermission('can_view_products');
     return db.deleteCategory(id);
   });
 
   handle('products:list', () => {
     const user = requireAuth();
     const list = db.listProducts();
-    // Hide wholesale cost_price from non-admin workers!
-    if (user.role !== 'admin') {
+    if (user.role !== 'admin' && !user.permissions.can_view_products) {
       return list.map((p) => ({ ...p, cost_price: 0 }));
     }
     return list;
   });
   handle('products:save', (p: Parameters<CafeDatabase['saveProduct']>[0]) => {
-    requireAdmin();
+    requirePermission('can_view_products');
     return db.saveProduct(p);
   });
   handle('products:bulkUpdateCosts', (updates: Parameters<CafeDatabase['bulkUpdateProductCosts']>[0]) => {
-    requireAdmin();
+    requirePermission('can_view_products');
     return db.bulkUpdateProductCosts(updates);
   });
   handle('products:delete', (id: number) => {
-    requireAdmin();
+    requirePermission('can_view_products');
     return db.deleteProduct(id);
   });
 
-  // ==================== HELD ORDERS / TABLES (CASHIER + ADMIN) ====================
+  // ==================== HELD ORDERS / TABLES ====================
   handle('held:list', () => {
     requireAuth();
     return db.listHeldOrders();
@@ -245,7 +279,7 @@ function registerIpcHandlers(): void {
     return db.deleteHeldOrder(id);
   });
 
-  // ==================== ORDERS ====================
+  // ==================== ORDERS, MOVEMENT ("الحركة") & RETURNS ("الاسترجاع") ====================
   handle('orders:create', (input: Parameters<CafeDatabase['createOrder']>[0]) => {
     const user = requireAuth();
     return db.createOrder({
@@ -255,17 +289,70 @@ function registerIpcHandlers(): void {
       cashier_phone: user.phone,
     });
   });
+
   handle('orders:list', (filter?: Parameters<CafeDatabase['listOrders']>[0]) => {
-    requireAdmin();
-    return db.listOrders(filter);
+    const user = requireAuth();
+    if (user.role === 'admin' || user.permissions.can_view_reports) {
+      return db.listOrders(filter);
+    }
+    if (user.permissions.can_view_movement || user.permissions.can_refund) {
+      // Non-admin workers can ONLY inspect their own current shift invoices
+      const activeShift = db.getActiveShiftSummary();
+      return db.listOrders({
+        ...filter,
+        shift_id: Number(activeShift.id),
+        cashier_id: user.id,
+      });
+    }
+    throw new Error('ليس لديك صلاحية عرض الفواتير');
   });
+
   handle('orders:get', (id: number) => {
-    requireAuth();
-    return db.getOrder(id);
+    const user = requireAuth();
+    const order = db.getOrder(id);
+    if (!order) return undefined;
+    if (user.role !== 'admin' && !user.permissions.can_view_reports && Number(order.cashier_id) !== user.id) {
+      throw new Error('لا يمكنك عرض فواتير موظف آخر');
+    }
+    return order;
   });
+
   handle('orders:void', (id: number, reason: string) => {
-    requireAdmin();
+    requirePermission('can_refund');
     return db.voidOrder(id, reason);
+  });
+
+  handle('movement:get', (opts?: { cashier_id?: number | null }) => {
+    const user = requirePermission('can_view_movement');
+    if (user.role === 'admin') {
+      return db.getMovementSummary({ cashier_id: opts?.cashier_id ?? null });
+    }
+    // Workers ALWAYS see their own shift movement only
+    return db.getMovementSummary({ cashier_id: user.id });
+  });
+
+  handle('returns:create', (input: Parameters<CafeDatabase['createReturn']>[0]) => {
+    const user = requirePermission('can_refund');
+    if (user.role !== 'admin') {
+      const targetOrder = db.getOrder(input.order_id);
+      if (targetOrder && Number(targetOrder.cashier_id) !== user.id) {
+        throw new Error('يمكنك استرجاع الفواتير الصادرة من حسابك فقط — لاسترجاع فاتورة موظف آخر راجع المدير');
+      }
+    }
+    return db.createReturn({
+      ...input,
+      cashier_id: user.id,
+      cashier_name: user.name,
+      cashier_phone: user.phone,
+    });
+  });
+
+  handle('returns:list', (filter?: Parameters<CafeDatabase['listReturns']>[0]) => {
+    const user = requirePermission('can_view_movement');
+    if (user.role === 'admin') {
+      return db.listReturns(filter);
+    }
+    return db.listReturns({ ...filter, cashier_id: user.id });
   });
 
   // ==================== CUSTOMERS & DEBT ====================
@@ -278,65 +365,65 @@ function registerIpcHandlers(): void {
     return db.saveCustomer(c);
   });
   handle('customers:delete', (id: number) => {
-    requireAdmin();
+    requirePermission('can_view_customers');
     return db.deleteCustomer(id);
   });
   handle('customers:payDebt', (p: Parameters<CafeDatabase['recordDebtPayment']>[0]) => {
-    const admin = requireAdmin();
-    return db.recordDebtPayment({ ...p, created_by: admin.name });
+    const user = requirePermission('can_view_customers');
+    return db.recordDebtPayment({ ...p, created_by: user.name });
   });
   handle('customers:statement', (id: number) => {
-    requireAdmin();
+    requirePermission('can_view_customers');
     return db.getCustomerStatement(id);
   });
 
-  // ==================== EXPENSES (ADMIN ONLY) ====================
+  // ==================== EXPENSES ====================
   handle('expenses:list', (filter?: Parameters<CafeDatabase['listExpenses']>[0]) => {
-    requireAdmin();
+    requirePermission('can_view_expenses');
     return db.listExpenses(filter);
   });
   handle('expenses:create', (e: Parameters<CafeDatabase['createExpense']>[0]) => {
-    const admin = requireAdmin();
-    return db.createExpense({ ...e, created_by: admin.name });
+    const user = requirePermission('can_view_expenses');
+    return db.createExpense({ ...e, created_by: user.name });
   });
   handle('expenses:delete', (id: number) => {
-    requireAdmin();
+    requirePermission('can_view_expenses');
     return db.deleteExpense(id);
   });
 
-  // ==================== SHIFTS / DAILY CLOSING (ADMIN ONLY) ====================
+  // ==================== SHIFTS / DAILY CLOSING ====================
   handle('shifts:active', () => {
-    requireAdmin();
+    requirePermission('can_view_closing');
     return db.getActiveShiftSummary();
   });
   handle('shifts:updateOpeningCash', (amount: number) => {
-    requireAdmin();
+    requirePermission('can_view_closing');
     return db.updateOpeningCash(amount);
   });
   handle('shifts:recalculateCosts', () => {
-    requireAdmin();
+    requirePermission('can_view_closing');
     return db.recalculateActiveShiftCosts();
   });
   handle('shifts:close', (input: Parameters<CafeDatabase['closeActiveShift']>[0]) => {
-    const admin = requireAdmin();
-    return db.closeActiveShift({ ...input, closed_by: admin.name });
+    const user = requirePermission('can_view_closing');
+    return db.closeActiveShift({ ...input, closed_by: user.name });
   });
   handle('shifts:history', (limit?: number) => {
-    requireAdmin();
+    requirePermission('can_view_closing');
     return db.listClosedShifts(limit);
   });
   handle('shifts:get', (id: number) => {
-    requireAdmin();
+    requirePermission('can_view_closing');
     return db.getShiftSummaryById(id);
   });
 
-  // ==================== ANALYTICS & EXPORT (ADMIN ONLY) ====================
+  // ==================== ANALYTICS & EXPORT ====================
   handle('analytics:get', (from: string, to: string) => {
-    requireAdmin();
+    requirePermission('can_view_reports');
     return db.getAnalytics(from, to);
   });
   handle('analytics:exportCsv', async (from: string, to: string) => {
-    requireAdmin();
+    requirePermission('can_view_reports');
     const csv = db.exportOrdersCsv(from, to);
     const { canceled, filePath } = await dialog.showSaveDialog(mainWindow!, {
       title: 'حفظ تقرير المبيعات (Excel / CSV)',
@@ -368,6 +455,25 @@ function registerIpcHandlers(): void {
     return { printed: true };
   });
 
+  handle('print:returnReceipt', async (returnId: number) => {
+    requirePermission('can_refund');
+    const ret = db.getReturn(returnId);
+    if (!ret) throw new Error('إيصال الاسترجاع غير موجود');
+    const settings = db.getSettings();
+    const html = buildReturnReceiptHtml(ret, settings);
+    await renderHtmlInHiddenWindow(
+      html,
+      (win) =>
+        new Promise<void>((resolve, reject) => {
+          win.webContents.print({ silent: false, printBackground: true }, (success, reason) => {
+            if (!success && reason !== 'cancelled') reject(new Error(reason));
+            else resolve();
+          });
+        })
+    );
+    return { printed: true };
+  });
+
   handle('print:kitchen', async (payload: Record<string, unknown>) => {
     requireAuth();
     const settings = db.getSettings();
@@ -386,7 +492,7 @@ function registerIpcHandlers(): void {
   });
 
   handle('print:shiftClosing', async (shiftId: number) => {
-    requireAdmin();
+    requirePermission('can_view_closing');
     const shift = db.getShiftSummaryById(shiftId);
     const settings = db.getSettings();
     const html = buildShiftClosingHtml(shift, settings);
@@ -404,7 +510,7 @@ function registerIpcHandlers(): void {
   });
 
   handle('print:shiftPdf', async (shiftId: number) => {
-    requireAdmin();
+    requirePermission('can_view_closing');
     const shift = db.getShiftSummaryById(shiftId);
     const settings = db.getSettings();
     const html = buildShiftClosingHtml(shift, settings);

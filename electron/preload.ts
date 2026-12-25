@@ -15,10 +15,15 @@ contextBridge.exposeInMainWorld('kafiApi', {
     invoke('auth:registerWorker', input),
   logout: () => invoke('auth:logout'),
 
-  // Users Management (Admin only)
+  // Users & Permissions Management (Admin only)
   listUsers: () => invoke('users:list'),
   verifyPin: (pin: string) => invoke('users:verifyPin', pin),
   saveUser: (user: unknown) => invoke('users:save', user),
+  updateUserPermissions: (userId: number, permissions: unknown) =>
+    invoke('users:updatePermissions', userId, permissions),
+  getDefaultWorkerPermissions: () => invoke('users:getDefaultPermissions'),
+  updateDefaultWorkerPermissions: (permissions: unknown) =>
+    invoke('users:updateDefaultPermissions', permissions),
   deleteUser: (id: number) => invoke('users:delete', id),
 
   // Categories & Products
@@ -36,11 +41,15 @@ contextBridge.exposeInMainWorld('kafiApi', {
   saveHeldOrder: (order: unknown) => invoke('held:save', order),
   deleteHeldOrder: (id: number) => invoke('held:delete', id),
 
-  // Orders
+  // Orders & Movement & Returns ("الاسترجاع" و "الحركة")
   createOrder: (input: unknown) => invoke('orders:create', input),
   listOrders: (filter?: unknown) => invoke('orders:list', filter),
   getOrder: (id: number) => invoke('orders:get', id),
   voidOrder: (id: number, reason: string) => invoke('orders:void', id, reason),
+
+  getMovement: (opts?: { cashier_id?: number | null }) => invoke('movement:get', opts),
+  createReturn: (input: unknown) => invoke('returns:create', input),
+  listReturns: (filter?: unknown) => invoke('returns:list', filter),
 
   // Customers & Debt
   listCustomers: () => invoke('customers:list'),
@@ -49,12 +58,12 @@ contextBridge.exposeInMainWorld('kafiApi', {
   recordDebtPayment: (input: unknown) => invoke('customers:payDebt', input),
   getCustomerStatement: (id: number) => invoke('customers:statement', id),
 
-  // Expenses (Admin only)
+  // Expenses
   listExpenses: (filter?: unknown) => invoke('expenses:list', filter),
   createExpense: (input: unknown) => invoke('expenses:create', input),
   deleteExpense: (id: number) => invoke('expenses:delete', id),
 
-  // Shifts / Daily Closing ("تقفيلة اليوم" — Admin only)
+  // Shifts / Daily Closing ("تقفيلة اليوم")
   getActiveShift: () => invoke('shifts:active'),
   updateOpeningCash: (amount: number) => invoke('shifts:updateOpeningCash', amount),
   recalculateActiveShiftCosts: () => invoke('shifts:recalculateCosts'),
@@ -62,12 +71,13 @@ contextBridge.exposeInMainWorld('kafiApi', {
   listClosedShifts: (limit?: number) => invoke('shifts:history', limit),
   getShiftById: (id: number) => invoke('shifts:get', id),
 
-  // Analytics & Export (Admin only)
+  // Analytics & Export
   getAnalytics: (from: string, to: string) => invoke('analytics:get', from, to),
   exportOrdersCsv: (from: string, to: string) => invoke('analytics:exportCsv', from, to),
 
   // Printing & PDF
   printReceipt: (orderId: number) => invoke('print:receipt', orderId),
+  printReturnReceipt: (returnId: number) => invoke('print:returnReceipt', returnId),
   printKitchenTicket: (payload: unknown) => invoke('print:kitchen', payload),
   printShiftClosing: (shiftId: number) => invoke('print:shiftClosing', shiftId),
   exportShiftPdf: (shiftId: number) => invoke('print:shiftPdf', shiftId),

@@ -21,6 +21,8 @@ import {
   Sparkles,
   LogOut,
   UserCheck,
+  RotateCcw,
+  Activity,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -33,6 +35,7 @@ import type {
   OrderType,
   PaymentMethod,
   Product,
+  UserPermissions,
 } from '../types/pos';
 import { fmtMoney, fmtPriceShort } from '../lib/format';
 import { api } from '../lib/api';
@@ -46,7 +49,10 @@ interface PosPageProps {
   cashierName: string;
   cashierPhone: string;
   isAdmin: boolean;
+  permissions: UserPermissions;
   onLogout: () => void;
+  onOpenReturn: () => void;
+  onGoToMovement: () => void;
   onOpenNewProduct: (defaultCategoryId?: string) => void;
   onGoToClosing: () => void;
   onDataChanged: () => Promise<void>;
@@ -76,7 +82,10 @@ export const PosPage: React.FC<PosPageProps> = ({
   cashierName,
   cashierPhone,
   isAdmin,
+  permissions,
   onLogout,
+  onOpenReturn,
+  onGoToMovement,
   onOpenNewProduct,
   onGoToClosing,
   onDataChanged,
@@ -415,34 +424,55 @@ export const PosPage: React.FC<PosPageProps> = ({
             />
           </div>
 
-          {isAdmin && (
-            <>
-              <button
-                type="button"
-                onClick={() => onOpenNewProduct(selectedCategory !== 'all' ? selectedCategory : undefined)}
-                className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#2D1D14] hover:bg-[#3F281C] dark:bg-[#C87D2F] dark:hover:bg-[#B06620] text-white font-bold text-sm shadow-sm transition"
-              >
-                <Plus className="w-4 h-4" />
-                <span>إضافة منتج جديد</span>
-              </button>
+          {permissions.can_refund && (
+            <button
+              type="button"
+              onClick={onOpenReturn}
+              className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-extrabold text-sm shadow-sm transition"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>استرجاع</span>
+            </button>
+          )}
 
-              <button
-                type="button"
-                onClick={onGoToClosing}
-                className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-l from-[#C87D2F] to-[#A45C17] hover:from-[#B06620] hover:to-[#8F4E17] text-white font-extrabold text-sm shadow-md shadow-[#C87D2F]/25 transition"
-              >
-                <Calculator className="w-4 h-4" />
-                <span>تقفيلة اليوم</span>
-              </button>
-            </>
+          {permissions.can_view_movement && !isAdmin && (
+            <button
+              type="button"
+              onClick={onGoToMovement}
+              className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#2D1D14] hover:bg-[#3F281C] dark:bg-[#C87D2F] text-white font-extrabold text-sm shadow-sm transition"
+            >
+              <Activity className="w-4 h-4" />
+              <span>الحركة</span>
+            </button>
+          )}
+
+          {permissions.can_view_products && (
+            <button
+              type="button"
+              onClick={() => onOpenNewProduct(selectedCategory !== 'all' ? selectedCategory : undefined)}
+              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#2D1D14] hover:bg-[#3F281C] dark:bg-[#C87D2F] dark:hover:bg-[#B06620] text-white font-bold text-sm shadow-sm transition"
+            >
+              <Plus className="w-4 h-4" />
+              <span>إضافة منتج جديد</span>
+            </button>
+          )}
+
+          {permissions.can_view_closing && (
+            <button
+              type="button"
+              onClick={onGoToClosing}
+              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-l from-[#C87D2F] to-[#A45C17] hover:from-[#B06620] hover:to-[#8F4E17] text-white font-extrabold text-sm shadow-md shadow-[#C87D2F]/25 transition"
+            >
+              <Calculator className="w-4 h-4" />
+              <span>تقفيلة اليوم</span>
+            </button>
           )}
 
           {!isAdmin && (
             <div className="flex items-center gap-2">
-              <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white dark:bg-[#231812] border border-[#E5D1B8] dark:border-[#3D2B20] text-xs font-extrabold">
+              <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-white dark:bg-[#231812] border border-[#E5D1B8] dark:border-[#3D2B20] text-xs font-extrabold">
                 <UserCheck className="w-4 h-4 text-emerald-600" />
                 <span>{cashierName}</span>
-                {cashierPhone && <span className="opacity-65 font-mono" dir="ltr">({cashierPhone})</span>}
               </div>
               <button
                 type="button"
@@ -452,10 +482,10 @@ export const PosPage: React.FC<PosPageProps> = ({
                   }
                   onLogout();
                 }}
-                className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-extrabold text-xs shadow transition"
+                className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-amber-700 hover:bg-amber-800 text-white font-extrabold text-xs shadow transition"
               >
                 <LogOut className="w-4 h-4" />
-                <span>تسجيل خروج</span>
+                <span>خروج</span>
               </button>
             </div>
           )}
@@ -558,11 +588,11 @@ export const PosPage: React.FC<PosPageProps> = ({
                     : 'لا توجد منتجات حالياً'}
               </h3>
               <p className="text-sm text-[#5C3418] dark:text-[#D3B08A] mb-4 max-w-md">
-                {isAdmin
+                {permissions.can_view_products
                   ? 'يمكنك إضافة أي منتج جديد مع سعر البيع وسعر الجملة ليظهر فوراً على شاشة الكاشير.'
                   : 'لا توجد منتجات مضافة في هذا القسم حالياً.'}
               </p>
-              {isAdmin && (
+              {permissions.can_view_products && (
                 <button
                   type="button"
                   onClick={() => onOpenNewProduct(selectedCategory !== 'all' ? selectedCategory : undefined)}

@@ -18,8 +18,9 @@ import {
   Edit3,
   Power,
   X,
+  Sliders,
 } from 'lucide-react';
-import type { AppInfo, AppSettings, UpdateStatus, UserAccount } from '../types/pos';
+import type { AppInfo, AppSettings, UpdateStatus, UserAccount, UserPermissions } from '../types/pos';
 import { api } from '../lib/api';
 
 interface SettingsPageProps {
@@ -30,6 +31,16 @@ interface SettingsPageProps {
   onDataChanged: () => Promise<void>;
   onToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
+
+const PERMISSION_META: Array<{ key: keyof UserPermissions; label: string; desc: string }> = [
+  { key: 'can_view_movement', label: 'الحركة', desc: 'معرفة مبيعاته اليوم وصافي الكاش' },
+  { key: 'can_refund', label: 'الاسترجاع', desc: 'استرجاع أصناف أو فواتير' },
+  { key: 'can_view_products', label: 'المنتجات والجملة', desc: 'إضافة وتعديل الأصناف وأسعار الجملة' },
+  { key: 'can_view_closing', label: 'تقفيلة اليوم', desc: 'الأرباح والخسائر وإغلاق اليوم' },
+  { key: 'can_view_expenses', label: 'المصاريف', desc: 'تسجيل وعرض مصاريف الكافي' },
+  { key: 'can_view_customers', label: 'الديون', desc: 'إدارة حسابات الزبائن والتسديد' },
+  { key: 'can_view_reports', label: 'التقارير الشاملة', desc: 'إحصائيات وتصدير Excel' },
+];
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   settings,
@@ -42,8 +53,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [form, setForm] = useState<AppSettings>(settings);
   const [saving, setSaving] = useState(false);
 
-  // User accounts management
+  // User accounts & permissions management
   const [users, setUsers] = useState<UserAccount[]>([]);
+  const [defaultPerms, setDefaultPerms] = useState<UserPermissions | null>(null);
   const [editingUserId, setEditingUserId] = useState<number | null>(null);
   const [userName, setUserName] = useState('');
   const [userPhone, setUserPhone] = useState('');
@@ -54,16 +66,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setForm(settings);
   }, [settings]);
 
-  const loadUsers = async () => {
+  const loadUsersAndPerms = async () => {
     try {
-      setUsers(await api.listUsers());
+      const [uList, defP] = await Promise.all([api.listUsers(), api.getDefaultWorkerPermissions()]);
+      setUsers(uList);
+      setDefaultPerms(defP);
     } catch {
       // ignore
     }
   };
 
   useEffect(() => {
-    loadUsers();
+    loadUsersAndPerms();
   }, []);
 
   const handleSaveSettings = async (e: React.FormEvent) => {
@@ -100,10 +114,33 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         active: true,
       });
       resetUserForm();
-      await loadUsers();
+      await loadUsersAndPerms();
       onToast(editingUserId ? 'تم تحديث بيانات الحساب بنجاح' : 'تم إنشاء الحساب الجديد بنجاح', 'success');
     } catch (err: unknown) {
       onToast(err instanceof Error ? err.message : 'تعذر حفظ الحساب', 'error');
+    }
+  };
+
+  const handleToggleUserPerm = async (u: UserAccount, key: keyof UserPermissions) => {
+    if (u.role === 'admin') return;
+    try {
+      const nextVal = !u.permissions[key];
+      await api.updateUserPermissions(u.id, { [key]: nextVal });
+      await loadUsersAndPerms();
+      onToast(`تم ${nextVal ? 'تفعيل' : 'إخفاء'} صلاحية «${PERMISSION_META.find((m) => m.key === key)?.label}» لـ ${u.name}`, 'success');
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'تعذر تحديث الصلاحية', 'error');
+    }
+  };
+
+  const handleToggleDefaultPerm = async (key: keyof UserPermissions) => {
+    if (!defaultPerms) return;
+    try {
+      const updated = await api.updateDefaultWorkerPermissions({ [key]: !defaultPerms[key] });
+      setDefaultPerms(updated);
+      onToast('تم حفظ الصلاحيات الافتراضية للعمال الجدد', 'success');
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'تعذر التحديث', 'error');
     }
   };
 
@@ -113,11 +150,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         id: u.id,
         name: u.name,
         phone: u.phone,
-        pin: u.pin || '0000',
+        pin: u.pin || '1345',
         role: u.role,
         active: !u.active,
       });
-      await loadUsers();
+      await loadUsersAndPerms();
       onToast(u.active ? `تم إيقاف حساب "${u.name}"` : `تم تفعيل حساب "${u.name}"`, 'info');
     } catch (err: unknown) {
       onToast(err instanceof Error ? err.message : 'تعذر تحديث الحالة', 'error');
@@ -163,23 +200,23 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       <div>
         <h1 className="text-2xl font-black text-[#1C130E] dark:text-[#FAF6F0] flex items-center gap-2">
           <Settings className="w-6 h-6 text-[#C87D2F]" />
-          <span>الإعدادات، حسابات العمال، وتحديثات GitHub</span>
+          <span>الإعدادات، الصلاحيات، وحسابات العمال</span>
         </h1>
         <p className="text-sm text-[#5C3418] dark:text-[#D3B08A]">
-          تحكم كامل في بيانات كافي الخط، حسابات العمال والمدير، الفواتير، النسخ الاحتياطي، والتحديث التلقائي
+          تحكم كامل من حساب المدير في إظهار أو إخفاء الصلاحيات لكل عامل، وتعديل رموز الدخول، وتحديثات GitHub
         </p>
       </div>
 
-      {/* USERS & WORKERS MANAGEMENT (TOP PRIORITY FOR OWNER) */}
-      <div className="p-5 rounded-2xl bg-white dark:bg-[#231812] border-2 border-[#C87D2F]/50 shadow-sm space-y-4">
+      {/* USERS & GRANULAR PERMISSIONS MANAGEMENT (ADMIN CONTROL CENTER) */}
+      <div className="p-5 rounded-2xl bg-white dark:bg-[#231812] border-2 border-[#C87D2F]/60 shadow-sm space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="font-black text-lg flex items-center gap-2">
               <Shield className="w-5 h-5 text-[#C87D2F]" />
-              <span>إدارة حسابات العمال وصاحب القهوة (رقم الهاتف والرمز السري)</span>
+              <span>إدارة الحسابات وصلاحيات العمال (تحكم المدير)</span>
             </h2>
             <p className="text-xs text-[#5C3418] dark:text-[#D3B08A]">
-              تسجيل الدخول إجباري قبل البيع — حسابات العمال ترى شاشة الكاشير فقط، وحساب المدير يرى تقفيلة اليوم وكامل المنظومة.
+              يمكنك إظهار أو إخفاء أي قسم لكل عامل بضغطة زر واحدة — الصلاحية الافتراضية للعمال هي «المبيع + الحركة + الاسترجاع» فقط.
             </p>
           </div>
           {editingUserId && (
@@ -192,6 +229,40 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </button>
           )}
         </div>
+
+        {/* Default Permissions for Newly Registered Workers */}
+        {defaultPerms && (
+          <div className="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-300 dark:border-amber-800 space-y-2">
+            <div className="flex items-center gap-1.5 text-xs font-black text-amber-950 dark:text-amber-200">
+              <Sliders className="w-4 h-4 text-[#C87D2F]" />
+              <span>الصلاحيات الافتراضية لأي عامل جديد ينشئ حسابه:</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <span className="px-3 py-1.5 rounded-xl text-xs font-extrabold bg-emerald-600 text-white">
+                ✓ المبيع (دائماً)
+              </span>
+              {PERMISSION_META.map((pm) => {
+                const on = defaultPerms[pm.key];
+                return (
+                  <button
+                    key={pm.key}
+                    type="button"
+                    onClick={() => handleToggleDefaultPerm(pm.key)}
+                    title={pm.desc}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border transition ${
+                      on
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                        : 'bg-white dark:bg-[#1A110C] text-[#5C3418] dark:text-[#D3B08A] border-[#D3B08A] dark:border-[#4A3528] opacity-75 hover:opacity-100'
+                    }`}
+                  >
+                    {on ? '✓ ' : '✕ '}
+                    {pm.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Add / Edit User Form */}
         <form
@@ -226,7 +297,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             onChange={(e) => setUserRole(e.target.value as 'admin' | 'cashier')}
             className="px-3 py-2 rounded-xl text-xs font-extrabold bg-white dark:bg-[#231812] border border-[#D3B08A] dark:border-[#4A3528]"
           >
-            <option value="cashier">👤 عامل كاشير (بيع فقط)</option>
+            <option value="cashier">👤 عامل كاشير (صلاحيات محددة)</option>
             <option value="admin">👑 مدير / صاحب القهوة (كامل الصلاحيات)</option>
           </select>
           <button
@@ -238,102 +309,122 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </button>
         </form>
 
-        {/* Registered Users Table */}
-        <div className="overflow-x-auto rounded-xl border border-[#E5D1B8] dark:border-[#3D2B20]">
-          <table className="w-full text-right text-xs border-collapse">
-            <thead className="bg-[#2D1D14] text-white">
-              <tr>
-                <th className="py-2.5 px-3">الاسم</th>
-                <th className="py-2.5 px-3">رقم الهاتف</th>
-                <th className="py-2.5 px-3">الرمز السري</th>
-                <th className="py-2.5 px-3">الصلاحية</th>
-                <th className="py-2.5 px-3">الحالة</th>
-                <th className="py-2.5 px-3 text-center">إجراءات</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#F2E8DA] dark:divide-[#34241A]">
-              {users.map((u) => (
-                <tr key={u.id} className={!u.active ? 'opacity-55' : ''}>
-                  <td className="py-2.5 px-3 font-extrabold">{u.name}</td>
-                  <td className="py-2.5 px-3 font-mono font-bold" dir="ltr" style={{ textAlign: 'right' }}>
-                    {u.phone || '-'}
-                  </td>
-                  <td className="py-2.5 px-3 font-mono font-black text-[#B06620] dark:text-[#F4B860]">
-                    {u.pin}
-                  </td>
-                  <td className="py-2.5 px-3">
-                    <span
-                      className={`px-2 py-0.5 rounded-full font-extrabold ${
-                        u.role === 'admin'
-                          ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300'
-                          : 'bg-sky-100 text-sky-900 dark:bg-sky-950/60 dark:text-sky-300'
-                      }`}
-                    >
-                      {u.role === 'admin' ? '👑 مدير (كامل)' : '👤 عامل (بيع فقط)'}
-                    </span>
-                  </td>
-                  <td className="py-2.5 px-3">
-                    <span
-                      className={`px-2 py-0.5 rounded-full font-bold ${
-                        u.active
-                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                          : 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300'
-                      }`}
-                    >
-                      {u.active ? 'نشط' : 'موقوف'}
-                    </span>
-                  </td>
-                  <td className="py-2.5 px-3">
-                    <div className="flex items-center justify-center gap-1.5">
+        {/* Registered Users & Per-Worker Permission Switches */}
+        <div className="space-y-2.5">
+          {users.map((u) => (
+            <div
+              key={u.id}
+              className={`p-3.5 rounded-xl border border-[#E5D1B8] dark:border-[#3D2B20] bg-[#FAF6F0]/60 dark:bg-[#1A110C]/80 space-y-2.5 ${
+                !u.active ? 'opacity-55' : ''
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                  <span className="font-black text-sm">{u.name}</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full font-extrabold ${
+                      u.role === 'admin'
+                        ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300'
+                        : 'bg-sky-100 text-sky-900 dark:bg-sky-950/60 dark:text-sky-300'
+                    }`}
+                  >
+                    {u.role === 'admin' ? '👑 مدير (كامل الصلاحيات)' : '👤 عامل'}
+                  </span>
+                  <span className="font-mono font-bold opacity-80" dir="ltr">
+                    📞 {u.phone || '-'}
+                  </span>
+                  <span className="font-mono font-black text-[#B06620] dark:text-[#F4B860]">
+                    🔑 {u.pin}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full font-bold ${
+                      u.active
+                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                        : 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300'
+                    }`}
+                  >
+                    {u.active ? 'نشط' : 'موقوف'}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingUserId(u.id);
+                      setUserName(u.name);
+                      setUserPhone(u.phone);
+                      setUserPin(u.pin || '');
+                      setUserRole(u.role);
+                    }}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-white dark:bg-[#2D1D14] border border-[#D3B08A] hover:bg-[#C87D2F] hover:text-white transition"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" /> تعديل / تغيير الرمز
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleUserActive(u)}
+                    className={`p-1.5 rounded-lg transition ${
+                      u.active
+                        ? 'bg-amber-50 text-amber-700 hover:bg-amber-600 hover:text-white'
+                        : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white'
+                    }`}
+                    title={u.active ? 'إيقاف الحساب' : 'تفعيل الحساب'}
+                  >
+                    <Power className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!window.confirm(`حذف حساب "${u.name}" نهائياً؟`)) return;
+                      try {
+                        await api.deleteUser(u.id);
+                        await loadUsersAndPerms();
+                        onToast('تم حذف الحساب', 'info');
+                      } catch (err: unknown) {
+                        onToast(err instanceof Error ? err.message : 'تعذر الحذف', 'error');
+                      }
+                    }}
+                    className="p-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 text-red-600 hover:bg-red-600 hover:text-white transition"
+                    title="حذف الحساب"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Per-Worker Live Permission Toggles */}
+              {u.role !== 'admin' && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#E5D1B8]/70 dark:border-[#34241A]">
+                  <span className="text-[11px] font-extrabold text-[#8F4E17] dark:text-[#D3B08A] ml-1">
+                    صلاحيات هذا العامل:
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg text-[11px] font-extrabold bg-emerald-600/90 text-white">
+                    ✓ المبيع
+                  </span>
+                  {PERMISSION_META.map((pm) => {
+                    const enabled = Boolean(u.permissions?.[pm.key]);
+                    return (
                       <button
+                        key={pm.key}
                         type="button"
-                        onClick={() => {
-                          setEditingUserId(u.id);
-                          setUserName(u.name);
-                          setUserPhone(u.phone);
-                          setUserPin(u.pin || '');
-                          setUserRole(u.role);
-                        }}
-                        className="p-1.5 rounded-lg bg-[#FAF6F0] dark:bg-[#2D1D14] hover:bg-[#C87D2F] hover:text-white transition"
-                        title="تعديل بيانات الحساب / تغيير الرمز"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleUserActive(u)}
-                        className={`p-1.5 rounded-lg transition ${
-                          u.active
-                            ? 'bg-amber-50 text-amber-700 hover:bg-amber-600 hover:text-white'
-                            : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white'
+                        onClick={() => handleToggleUserPerm(u, pm.key)}
+                        title={pm.desc}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold border transition ${
+                          enabled
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-white dark:bg-[#231812] text-[#5C3418] dark:text-[#D3B08A] border-[#D3B08A] dark:border-[#4A3528] opacity-70 hover:opacity-100'
                         }`}
-                        title={u.active ? 'إيقاف الحساب مؤقتاً' : 'إعادة تفعيل الحساب'}
                       >
-                        <Power className="w-3.5 h-3.5" />
+                        {enabled ? '✓ ' : '✕ '}
+                        {pm.label}
                       </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          if (!window.confirm(`حذف حساب "${u.name}" نهائياً؟`)) return;
-                          try {
-                            await api.deleteUser(u.id);
-                            await loadUsers();
-                            onToast('تم حذف الحساب', 'info');
-                          } catch (err: unknown) {
-                            onToast(err instanceof Error ? err.message : 'تعذر الحذف', 'error');
-                          }
-                        }}
-                        className="p-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 text-red-600 hover:bg-red-600 hover:text-white transition"
-                        title="حذف الحساب"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ))}
         </div>
       </div>
 
@@ -347,7 +438,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <div>
               <h2 className="text-lg font-black">مركز التحديث التلقائي عبر GitHub</h2>
               <p className="text-xs text-[#E5D1B8]">
-                الإصدار الحالي المثبّت: <strong className="text-[#F4B860]">v{appInfo?.version || '1.1.0'}</strong> • المستودع:{' '}
+                الإصدار الحالي المثبّت: <strong className="text-[#F4B860]">v{appInfo?.version || '1.2.0'}</strong> • المستودع:{' '}
                 <span className="font-mono text-xs">{form.github_owner}/{form.github_repo}</span>
               </p>
             </div>
