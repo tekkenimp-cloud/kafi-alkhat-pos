@@ -19,11 +19,14 @@ import {
   Power,
   X,
   Sliders,
+  Wrench,
+  AlertTriangle,
 } from 'lucide-react';
 import type {
   AppInfo,
   AppSettings,
   PrinterDeviceInfo,
+  PrinterDiagnosticInfo,
   UpdateStatus,
   UserAccount,
   UserPermissions,
@@ -60,8 +63,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [form, setForm] = useState<AppSettings>(settings);
   const [saving, setSaving] = useState(false);
 
-  // Connected Windows Printers
+  // Connected Windows Printers & Diagnostics
   const [printers, setPrinters] = useState<PrinterDeviceInfo[]>([]);
+  const [printerDiag, setPrinterDiag] = useState<PrinterDiagnosticInfo | null>(null);
   const [loadingPrinters, setLoadingPrinters] = useState(false);
   const [testingPrint, setTestingPrint] = useState(false);
 
@@ -88,11 +92,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }
   };
 
-  const loadPrinters = async () => {
+  const loadPrinters = async (targetPrinter?: string) => {
     setLoadingPrinters(true);
     try {
-      const list = await api.listPrinters();
+      const [list, diag] = await Promise.all([
+        api.listPrinters(),
+        api.diagnosePrinter(targetPrinter !== undefined ? targetPrinter : form.receipt_printer).catch(() => null),
+      ]);
       setPrinters(list);
+      if (diag) setPrinterDiag(diag);
     } catch {
       // ignore
     } finally {
@@ -102,7 +110,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   useEffect(() => {
     loadUsersAndPerms();
-    loadPrinters();
+    loadPrinters(settings.receipt_printer);
   }, []);
 
   const handleTestPrint = async () => {
@@ -114,10 +122,23 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         silent: form.silent_print,
       });
       onToast('تم إرسال ورقة اختبار الطباعة بنجاح ✓', 'success');
+      loadPrinters(form.receipt_printer);
     } catch (err: unknown) {
       onToast(err instanceof Error ? err.message : 'تعذر اختبار الطباعة — تأكد من تشغيل الطابعة', 'error');
+      loadPrinters(form.receipt_printer);
     } finally {
       setTestingPrint(false);
+    }
+  };
+
+  const handleWindowsPrinterTool = async (action: 'testPage' | 'properties' | 'queue') => {
+    try {
+      await api.windowsPrinterAction(action, form.receipt_printer);
+      if (action === 'testPage') {
+        onToast('تم إرسال صفحة اختبار ويندوز الأصلية للطابعة — راقب خروج الورقة الآن', 'info');
+      }
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'تعذر فتح أداة الطابعة', 'error');
     }
   };
 
@@ -659,12 +680,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </h3>
             <button
               type="button"
-              onClick={loadPrinters}
+              onClick={() => loadPrinters(form.receipt_printer)}
               disabled={loadingPrinters}
               className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-extrabold bg-[#FAF6F0] dark:bg-[#1A110C] border border-[#D3B08A] hover:border-[#C87D2F] transition"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingPrinters ? 'animate-spin' : ''}`} />
-              <span>تحديث الطابعات</span>
+              <span>فحص وتحديث الطابعات</span>
             </button>
           </div>
 
@@ -676,7 +697,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </label>
               <select
                 value={form.receipt_printer || ''}
-                onChange={(e) => setForm({ ...form, receipt_printer: e.target.value })}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setForm({ ...form, receipt_printer: val });
+                  loadPrinters(val);
+                }}
                 className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-[#1A110C] border border-[#D3B08A] dark:border-[#4A3528] text-xs font-extrabold"
               >
                 <option value="">الطابعة الافتراضية لويندوز (تلقائي)</option>
@@ -732,6 +757,59 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <span>{testingPrint ? 'جاري الطباعة...' : 'تجربة الطباعة الآن'}</span>
               </button>
             </div>
+
+            {/* Live Windows Printer Diagnostics & Port Fix Tools */}
+            {printerDiag && (
+              <div className="pt-2.5 border-t border-[#D3B08A]/60 dark:border-[#4A3528] space-y-2">
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                  <span className="px-2 py-0.5 rounded-md bg-white dark:bg-[#1A110C] border border-[#D3B08A]">
+                    المنفذ: <strong className="font-mono">{printerDiag.portName || 'غير محدد'}</strong>
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-white dark:bg-[#1A110C] border border-[#D3B08A]">
+                    الحالة: <strong>{printerDiag.status}</strong>
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-white dark:bg-[#1A110C] border border-[#D3B08A]">
+                    المعلّق في الطابور: <strong className="tabular-nums">{printerDiag.jobCount}</strong>
+                  </span>
+                  {printerDiag.usbPorts.length > 0 && (
+                    <span className="px-2 py-0.5 rounded-md bg-white dark:bg-[#1A110C] border border-[#D3B08A]">
+                      منافذ USB: <strong className="font-mono">{printerDiag.usbPorts.join(', ')}</strong>
+                    </span>
+                  )}
+                </div>
+
+                {printerDiag.warning && (
+                  <div className="flex items-start gap-2 p-2.5 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-800 text-red-800 dark:text-red-200 text-xs font-extrabold leading-relaxed">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{printerDiag.warning}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleWindowsPrinterTool('testPage')}
+                    className="py-1.5 px-2 rounded-lg text-[11px] font-extrabold bg-white dark:bg-[#1A110C] border border-[#D3B08A] hover:border-[#C87D2F] transition"
+                  >
+                    اختبار ويندوز
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleWindowsPrinterTool('properties')}
+                    className="flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-[11px] font-extrabold bg-amber-600 hover:bg-amber-700 text-white transition"
+                  >
+                    <Wrench className="w-3 h-3" /> خصائص (المنفذ)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleWindowsPrinterTool('queue')}
+                    className="py-1.5 px-2 rounded-lg text-[11px] font-extrabold bg-white dark:bg-[#1A110C] border border-[#D3B08A] hover:border-[#C87D2F] transition"
+                  >
+                    طابور الطباعة
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           <div>

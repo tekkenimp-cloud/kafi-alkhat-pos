@@ -10,6 +10,17 @@ export interface PrinterDeviceInfo {
   isDefault: boolean;
 }
 
+export interface PrinterDiagnosticInfo {
+  found: boolean;
+  name: string;
+  portName: string;
+  driverName: string;
+  status: string;
+  jobCount: number;
+  usbPorts: string[];
+  warning: string;
+}
+
 export interface AppSettings {
   cafe_name: string;
   cafe_phone: string;

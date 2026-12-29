@@ -77,6 +77,9 @@ contextBridge.exposeInMainWorld('kafiApi', {
 
   // Printing & PDF
   listPrinters: () => invoke('print:listPrinters'),
+  diagnosePrinter: (deviceName?: string) => invoke('print:diagnose', deviceName),
+  windowsPrinterAction: (action: 'testPage' | 'properties' | 'queue', deviceName?: string) =>
+    invoke('print:windowsAction', action, deviceName),
   testPrint: (opts?: { deviceName?: string; receiptWidth?: string; silent?: boolean }) =>
     invoke('print:test', opts),
   printReceipt: (orderId: number) => invoke('print:receipt', orderId),

@@ -11,6 +11,7 @@ import type {
   MovementSummary,
   Order,
   PrinterDeviceInfo,
+  PrinterDiagnosticInfo,
   Product,
   PublicUserAccount,
   ReturnRecord,
@@ -164,6 +165,11 @@ declare global {
       exportOrdersCsv: (from: string, to: string) => Promise<IpcResponse<{ saved: boolean; filePath?: string }>>;
 
       listPrinters: () => Promise<IpcResponse<PrinterDeviceInfo[]>>;
+      diagnosePrinter: (deviceName?: string) => Promise<IpcResponse<PrinterDiagnosticInfo>>;
+      windowsPrinterAction: (
+        action: 'testPage' | 'properties' | 'queue',
+        deviceName?: string
+      ) => Promise<IpcResponse<{ ok: boolean; target: string }>>;
       testPrint: (opts?: {
         deviceName?: string;
         receiptWidth?: string;
@@ -272,6 +278,9 @@ export const api = {
   exportOrdersCsv: (from: string, to: string) => unwrap(window.kafiApi.exportOrdersCsv(from, to)),
 
   listPrinters: () => unwrap(window.kafiApi.listPrinters()),
+  diagnosePrinter: (deviceName?: string) => unwrap(window.kafiApi.diagnosePrinter(deviceName)),
+  windowsPrinterAction: (action: 'testPage' | 'properties' | 'queue', deviceName?: string) =>
+    unwrap(window.kafiApi.windowsPrinterAction(action, deviceName)),
   testPrint: (opts?: { deviceName?: string; receiptWidth?: string; silent?: boolean }) =>
     unwrap(window.kafiApi.testPrint(opts)),
   printReceipt: (orderId: number) => unwrap(window.kafiApi.printReceipt(orderId)),

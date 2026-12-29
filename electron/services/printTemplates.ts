@@ -15,7 +15,8 @@ export function buildCustomerReceiptHtml(
   order: Record<string, unknown>,
   settings: Record<string, unknown>
 ): string {
-  const width = settings.receipt_width === '58mm' ? '58mm' : '80mm';
+  const is58 = settings.receipt_width === '58mm';
+  const printWidth = is58 ? '48mm' : '72mm';
   const currency = String(settings.currency || 'د.ل');
   const cafeName = String(settings.cafe_name || 'كافي الخط');
   const phone = String(settings.cafe_phone || '');
@@ -53,19 +54,23 @@ export function buildCustomerReceiptHtml(
 <head>
 <meta charset="utf-8" />
 <style>
-  @page { margin: 0; size: ${width} auto; }
+  @page { margin: 0; }
   * { box-sizing: border-box; }
+  html, body {
+    width: ${printWidth};
+    margin: 0;
+    padding: 0;
+    background: #fff;
+  }
   body {
-    width: ${width};
-    margin: 0 auto;
-    padding: 8px 6px 14px;
-    font-family: 'Cairo', 'Segoe UI', Tahoma, sans-serif;
+    padding: 6px 4px 12px;
+    font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
     color: #000;
-    font-size: ${width === '58mm' ? '11px' : '12px'};
+    font-size: ${is58 ? '11px' : '12px'};
     line-height: 1.45;
   }
   .center { text-align: center; }
-  .brand { font-size: ${width === '58mm' ? '16px' : '19px'}; font-weight: 900; margin-bottom: 2px; }
+  .brand { font-size: ${is58 ? '16px' : '19px'}; font-weight: 900; margin-bottom: 2px; }
   .sub { font-size: 10px; color: #333; }
   .divider { border-top: 1px dashed #000; margin: 7px 0; }
   .meta { display: flex; justify-content: space-between; font-size: 11px; margin: 2px 0; }
@@ -123,7 +128,7 @@ export function buildKitchenTicketHtml(
   order: Record<string, unknown>,
   settings: Record<string, unknown>
 ): string {
-  const width = settings.receipt_width === '58mm' ? '58mm' : '80mm';
+  const printWidth = settings.receipt_width === '58mm' ? '48mm' : '72mm';
   const cafeName = String(settings.cafe_name || 'كافي الخط');
   const items = (order.items as Array<Record<string, unknown>>) || [];
   const label =
@@ -134,12 +139,11 @@ export function buildKitchenTicketHtml(
 <head>
 <meta charset="utf-8" />
 <style>
-  @page { margin: 0; size: ${width} auto; }
+  @page { margin: 0; }
+  html, body { width: ${printWidth}; margin: 0; padding: 0; background: #fff; }
   body {
-    width: ${width};
-    margin: 0 auto;
-    padding: 8px 6px 14px;
-    font-family: 'Cairo', 'Segoe UI', Tahoma, sans-serif;
+    padding: 6px 4px 12px;
+    font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
     color: #000;
     font-size: 13px;
   }
@@ -305,7 +309,8 @@ export function buildReturnReceiptHtml(
   ret: Record<string, unknown>,
   settings: Record<string, unknown>
 ): string {
-  const width = settings.receipt_width === '58mm' ? '58mm' : '80mm';
+  const is58 = settings.receipt_width === '58mm';
+  const printWidth = is58 ? '48mm' : '72mm';
   const currency = String(settings.currency || 'د.ل');
   const cafeName = String(settings.cafe_name || 'كافي الخط');
   const items = (ret.items as Array<Record<string, unknown>>) || [];
@@ -321,14 +326,13 @@ export function buildReturnReceiptHtml(
 <head>
 <meta charset="utf-8" />
 <style>
-  @page { margin: 0; size: ${width} auto; }
+  @page { margin: 0; }
+  html, body { width: ${printWidth}; margin: 0; padding: 0; background: #fff; }
   body {
-    width: ${width};
-    margin: 0 auto;
-    padding: 8px 6px 14px;
-    font-family: 'Cairo', 'Segoe UI', Tahoma, sans-serif;
+    padding: 6px 4px 12px;
+    font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
     color: #000;
-    font-size: ${width === '58mm' ? '11px' : '12px'};
+    font-size: ${is58 ? '11px' : '12px'};
   }
   .center { text-align: center; }
   .brand { font-size: 17px; font-weight: 900; }
@@ -369,7 +373,8 @@ export function buildWorkerShiftSlipHtml(
   movement: Record<string, unknown>,
   settings: Record<string, unknown>
 ): string {
-  const width = settings.receipt_width === '58mm' ? '58mm' : '80mm';
+  const is58 = settings.receipt_width === '58mm';
+  const printWidth = is58 ? '48mm' : '72mm';
   const currency = String(settings.currency || 'د.ل');
   const cafeName = String(settings.cafe_name || 'كافي الخط');
   const items = (movement.items_sold as Array<Record<string, unknown>>) || [];
@@ -379,14 +384,13 @@ export function buildWorkerShiftSlipHtml(
 <head>
 <meta charset="utf-8" />
 <style>
-  @page { margin: 0; size: ${width} auto; }
+  @page { margin: 0; }
+  html, body { width: ${printWidth}; margin: 0; padding: 0; background: #fff; }
   body {
-    width: ${width};
-    margin: 0 auto;
-    padding: 8px 6px 14px;
-    font-family: 'Cairo', 'Segoe UI', Tahoma, sans-serif;
+    padding: 6px 4px 12px;
+    font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
     color: #000;
-    font-size: ${width === '58mm' ? '11px' : '12px'};
+    font-size: ${is58 ? '11px' : '12px'};
   }
   .center { text-align: center; }
   .brand { font-size: 17px; font-weight: 900; }
@@ -436,18 +440,18 @@ export function buildTestReceiptHtml(
   printerName: string
 ): string {
   const width = settings.receipt_width === '58mm' ? '58mm' : '80mm';
+  const printWidth = width === '58mm' ? '48mm' : '72mm';
   const cafeName = String(settings.cafe_name || 'كافي الخط');
   return `<!doctype html>
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8" />
 <style>
-  @page { margin: 0; size: ${width} auto; }
+  @page { margin: 0; }
+  html, body { width: ${printWidth}; margin: 0; padding: 0; background: #fff; }
   body {
-    width: ${width};
-    margin: 0 auto;
-    padding: 10px 6px 16px;
-    font-family: 'Cairo', 'Segoe UI', Tahoma, sans-serif;
+    padding: 8px 4px 14px;
+    font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
     color: #000;
     font-size: 12px;
     text-align: center;

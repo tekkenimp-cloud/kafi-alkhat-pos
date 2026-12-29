@@ -1,5 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { execFile } from 'child_process';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { CafeDatabase, todayDateStr, UserPermissionsMap } from './db/database';
 import {
@@ -148,27 +150,122 @@ function createMainWindow(): void {
 
 async function renderHtmlInHiddenWindow<T>(
   html: string,
-  action: (win: BrowserWindow) => Promise<T>
+  action: (win: BrowserWindow) => Promise<T>,
+  windowWidth = 900
 ): Promise<T> {
+  const tmpFile = path.join(os.tmpdir(), `kafi-print-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.html`);
+  fs.writeFileSync(tmpFile, html, 'utf8');
+
   const printWin = new BrowserWindow({
     show: false,
-    width: 900,
+    width: windowWidth,
     height: 1100,
+    backgroundColor: '#ffffff',
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      backgroundThrottling: false,
     },
   });
   try {
-    await printWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
-    await new Promise((r) => setTimeout(r, 200));
+    await printWin.loadFile(tmpFile);
+    await new Promise((r) => setTimeout(r, 220));
     return await action(printWin);
   } finally {
     if (!printWin.isDestroyed()) {
       printWin.close();
     }
+    try {
+      fs.unlinkSync(tmpFile);
+    } catch {
+      // ignore cleanup error
+    }
   }
+}
+
+function runCommandAsync(file: string, args: string[], timeoutMs = 8000): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(file, args, { timeout: timeoutMs, windowsHide: true }, (err, stdout, stderr) => {
+      if (err) reject(new Error(stderr?.trim() || err.message));
+      else resolve(stdout || '');
+    });
+  });
+}
+
+async function diagnoseWindowsPrinter(printerName: string): Promise<{
+  found: boolean;
+  name: string;
+  portName: string;
+  driverName: string;
+  status: string;
+  jobCount: number;
+  usbPorts: string[];
+  warning: string;
+}> {
+  if (process.platform !== 'win32') {
+    return {
+      found: false,
+      name: printerName,
+      portName: '',
+      driverName: '',
+      status: 'غير متاح',
+      jobCount: 0,
+      usbPorts: [],
+      warning: '',
+    };
+  }
+  const safeName = printerName.replace(/'/g, "''");
+  const psScript = `
+    $ErrorActionPreference = 'SilentlyContinue'
+    $target = '${safeName}'
+    $printers = @(Get-Printer)
+    $p = if ($target) { $printers | Where-Object { $_.Name -eq $target } | Select-Object -First 1 } else { $printers | Where-Object { $_.Default -eq $true } | Select-Object -First 1 }
+    if (-not $p) { $p = $printers | Select-Object -First 1 }
+    $jobs = if ($p) { @(Get-PrintJob -PrinterName $p.Name).Count } else { 0 }
+    $usbPorts = @(Get-PrinterPort | Where-Object { $_.Name -like 'USB*' } | Select-Object -ExpandProperty Name)
+    [PSCustomObject]@{
+      found = [bool]($null -ne $p)
+      name = if ($p) { [string]$p.Name } else { $target }
+      portName = if ($p) { [string]$p.PortName } else { '' }
+      driverName = if ($p) { [string]$p.DriverName } else { '' }
+      status = if ($p) { [string]$p.PrinterStatus } else { 'NotFound' }
+      jobCount = [int]$jobs
+      usbPorts = $usbPorts
+    } | ConvertTo-Json -Compress
+  `;
+  const raw = await runCommandAsync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript]);
+  const data = JSON.parse(raw.trim() || '{}');
+  const port = String(data.portName || '');
+  const status = String(data.status || '');
+  const jobs = Number(data.jobCount || 0);
+  const usbPorts: string[] = Array.isArray(data.usbPorts)
+    ? data.usbPorts
+    : data.usbPorts
+      ? [String(data.usbPorts)]
+      : [];
+
+  let warning = '';
+  if (!data.found) {
+    warning = 'الطابعة غير موجودة في إعدادات ويندوز — تأكد من تثبيت تعريفها.';
+  } else if (/^LPT|^COM/i.test(port)) {
+    warning = `⚠️ الطابعة مربوطة على منفذ قديم (${port}) وليس منفذ USB! اضغط «خصائص الطابعة» ← تبويب «المنافذ / Ports» واختر منفذ USB (${usbPorts.join(' أو ') || 'USB001'}).`;
+  } else if (/offline|paused|error|paperout|jammed/i.test(status)) {
+    warning = `⚠️ حالة الطابعة في ويندوز هي (${status}) — افتح «طابور الطباعة» وتأكد من إلغاء «إيقاف الطباعة مؤقتاً» و«استخدام الطابعة دون اتصال».`;
+  } else if (jobs > 0) {
+    warning = `⚠️ يوجد ${jobs} أمر طباعة معلّق في طابور الطابعة! هذا يعني غالباً أن منفذ USB المختار (${port}) مختلف عن فتحة USB الموصّلة فيها الطابعة — اضغط «خصائص الطابعة» وجرب منفذ USB آخر (${usbPorts.join(' / ') || 'USB001 / USB002'}).`;
+  }
+
+  return {
+    found: Boolean(data.found),
+    name: String(data.name || printerName),
+    portName: port,
+    driverName: String(data.driverName || ''),
+    status,
+    jobCount: jobs,
+    usbPorts,
+    warning,
+  };
 }
 
 async function printHtmlThermal(
@@ -184,10 +281,12 @@ async function printHtmlThermal(
         ? String(settings.kitchen_printer || settings.receipt_printer || '')
         : String(settings.receipt_printer || '');
   const silent = opts?.overrideSilent !== undefined ? opts.overrideSilent : settings.silent_print !== false;
+  const is58 = settings.receipt_width === '58mm';
 
   const printOpts: Electron.WebContentsPrintOptions = {
     silent,
     printBackground: true,
+    color: false,
     margins: { marginType: 'none' },
   };
   if (configuredPrinter.trim()) {
@@ -198,14 +297,30 @@ async function printHtmlThermal(
     html,
     (win) =>
       new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            reject(
+              new Error(
+                'تأخرت الطابعة عن الاستجابة (12 ثانية) — غالباً منفذ USB في تعريف الطابعة غير صحيح أو الطابعة متوقفة. اضغط «فحص الطابعة» أو «خصائص الطابعة» لتصحيح المنفذ.'
+              )
+            );
+          }
+        }, 12000);
+
         win.webContents.print(printOpts, (success, reason) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
           if (!success && reason !== 'cancelled') {
             reject(new Error(reason || 'تعذر الاتصال بالطابعة — تأكد من توصيلها وتشغيلها'));
           } else {
             resolve();
           }
         });
-      })
+      }),
+    is58 ? 240 : 320
   );
 }
 
@@ -552,6 +667,30 @@ function registerIpcHandlers(): void {
       displayName: p.displayName || p.name,
       isDefault: Boolean(p.isDefault),
     }));
+  });
+
+  handle('print:diagnose', async (deviceName?: string) => {
+    requireAdmin();
+    const settings = db.getSettings();
+    const target = deviceName !== undefined ? deviceName : String(settings.receipt_printer || '');
+    return diagnoseWindowsPrinter(target);
+  });
+
+  handle('print:windowsAction', async (action: 'testPage' | 'properties' | 'queue', deviceName?: string) => {
+    requireAdmin();
+    if (process.platform !== 'win32') throw new Error('هذه الأداة متاحة على نظام Windows فقط');
+    const settings = db.getSettings();
+    let target = (deviceName !== undefined ? deviceName : String(settings.receipt_printer || '')).trim();
+    if (!target && mainWindow && !mainWindow.isDestroyed()) {
+      const printers = await mainWindow.webContents.getPrintersAsync();
+      target = printers.find((p) => p.isDefault)?.name || printers[0]?.name || '';
+    }
+    if (!target) throw new Error('لم يتم العثور على طابعة محددة');
+
+    const flag = action === 'testPage' ? '/k' : action === 'properties' ? '/p' : '/o';
+    // Fire rundll32 printui.dll without blocking UI on properties/queue dialogs
+    execFile('rundll32.exe', ['printui.dll,PrintUIEntry', flag, '/n', target], { windowsHide: false }, () => {});
+    return { ok: true, target };
   });
 
   handle('print:test', async (opts?: { deviceName?: string; receiptWidth?: string; silent?: boolean }) => {
