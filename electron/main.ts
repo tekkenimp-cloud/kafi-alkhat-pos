@@ -12,6 +12,7 @@ import {
   buildTestReceiptHtml,
   buildWorkerShiftSlipHtml,
 } from './services/printTemplates';
+import { diagnoseWindowsPrinter, printHtmlViaWindowsGdi } from './services/windowsPrinter';
 import {
   checkForUpdatesManual,
   configureUpdaterRepo,
@@ -184,88 +185,20 @@ async function renderHtmlInHiddenWindow<T>(
   }
 }
 
-function runCommandAsync(file: string, args: string[], timeoutMs = 8000): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile(file, args, { timeout: timeoutMs, windowsHide: true }, (err, stdout, stderr) => {
-      if (err) reject(new Error(stderr?.trim() || err.message));
-      else resolve(stdout || '');
-    });
-  });
-}
-
-async function diagnoseWindowsPrinter(printerName: string): Promise<{
-  found: boolean;
-  name: string;
-  portName: string;
-  driverName: string;
-  status: string;
-  jobCount: number;
-  usbPorts: string[];
-  warning: string;
-}> {
-  if (process.platform !== 'win32') {
-    return {
-      found: false,
-      name: printerName,
-      portName: '',
-      driverName: '',
-      status: 'غير متاح',
-      jobCount: 0,
-      usbPorts: [],
-      warning: '',
-    };
+async function resolveLivePrinterName(preferredName: string): Promise<string> {
+  const clean = String(preferredName || '').trim();
+  if (!mainWindow || mainWindow.isDestroyed()) return clean;
+  try {
+    const printers = await mainWindow.webContents.getPrintersAsync();
+    if (clean && printers.some((p) => p.name === clean)) {
+      return clean;
+    }
+    // If saved printer name was renamed (e.g. Xprinter XP-80 -> Xprinter XP-80(Copy 1)), auto-fallback to Windows Default!
+    const def = printers.find((p) => p.isDefault);
+    return def?.name || printers[0]?.name || clean;
+  } catch {
+    return clean;
   }
-  const safeName = printerName.replace(/'/g, "''");
-  const psScript = `
-    $ErrorActionPreference = 'SilentlyContinue'
-    $target = '${safeName}'
-    $printers = @(Get-Printer)
-    $p = if ($target) { $printers | Where-Object { $_.Name -eq $target } | Select-Object -First 1 } else { $printers | Where-Object { $_.Default -eq $true } | Select-Object -First 1 }
-    if (-not $p) { $p = $printers | Select-Object -First 1 }
-    $jobs = if ($p) { @(Get-PrintJob -PrinterName $p.Name).Count } else { 0 }
-    $usbPorts = @(Get-PrinterPort | Where-Object { $_.Name -like 'USB*' } | Select-Object -ExpandProperty Name)
-    [PSCustomObject]@{
-      found = [bool]($null -ne $p)
-      name = if ($p) { [string]$p.Name } else { $target }
-      portName = if ($p) { [string]$p.PortName } else { '' }
-      driverName = if ($p) { [string]$p.DriverName } else { '' }
-      status = if ($p) { [string]$p.PrinterStatus } else { 'NotFound' }
-      jobCount = [int]$jobs
-      usbPorts = $usbPorts
-    } | ConvertTo-Json -Compress
-  `;
-  const raw = await runCommandAsync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript]);
-  const data = JSON.parse(raw.trim() || '{}');
-  const port = String(data.portName || '');
-  const status = String(data.status || '');
-  const jobs = Number(data.jobCount || 0);
-  const usbPorts: string[] = Array.isArray(data.usbPorts)
-    ? data.usbPorts
-    : data.usbPorts
-      ? [String(data.usbPorts)]
-      : [];
-
-  let warning = '';
-  if (!data.found) {
-    warning = 'الطابعة غير موجودة في إعدادات ويندوز — تأكد من تثبيت تعريفها.';
-  } else if (/^LPT|^COM/i.test(port)) {
-    warning = `⚠️ الطابعة مربوطة على منفذ قديم (${port}) وليس منفذ USB! اضغط «خصائص الطابعة» ← تبويب «المنافذ / Ports» واختر منفذ USB (${usbPorts.join(' أو ') || 'USB001'}).`;
-  } else if (/offline|paused|error|paperout|jammed/i.test(status)) {
-    warning = `⚠️ حالة الطابعة في ويندوز هي (${status}) — افتح «طابور الطباعة» وتأكد من إلغاء «إيقاف الطباعة مؤقتاً» و«استخدام الطابعة دون اتصال».`;
-  } else if (jobs > 0) {
-    warning = `⚠️ يوجد ${jobs} أمر طباعة معلّق في طابور الطابعة! هذا يعني غالباً أن منفذ USB المختار (${port}) مختلف عن فتحة USB الموصّلة فيها الطابعة — اضغط «خصائص الطابعة» وجرب منفذ USB آخر (${usbPorts.join(' / ') || 'USB001 / USB002'}).`;
-  }
-
-  return {
-    found: Boolean(data.found),
-    name: String(data.name || printerName),
-    portName: port,
-    driverName: String(data.driverName || ''),
-    status,
-    jobCount: jobs,
-    usbPorts,
-    warning,
-  };
 }
 
 async function printHtmlThermal(
@@ -282,6 +215,14 @@ async function printHtmlThermal(
         : String(settings.receipt_printer || '');
   const silent = opts?.overrideSilent !== undefined ? opts.overrideSilent : settings.silent_print !== false;
   const is58 = settings.receipt_width === '58mm';
+  const resolvedPrinter = await resolveLivePrinterName(configuredPrinter);
+
+  // On Windows with Silent Direct Print enabled: use Native Windows GDI PrintDocument!
+  // This bypasses Electron/Chromium silent print stalls on Xprinter XP-80 / XP-58 thermal drivers.
+  if (process.platform === 'win32' && silent) {
+    await printHtmlViaWindowsGdi(html, resolvedPrinter, is58);
+    return;
+  }
 
   const printOpts: Electron.WebContentsPrintOptions = {
     silent,
@@ -289,8 +230,8 @@ async function printHtmlThermal(
     color: false,
     margins: { marginType: 'none' },
   };
-  if (configuredPrinter.trim()) {
-    printOpts.deviceName = configuredPrinter.trim();
+  if (resolvedPrinter) {
+    printOpts.deviceName = resolvedPrinter;
   }
 
   await renderHtmlInHiddenWindow(
@@ -301,11 +242,7 @@ async function printHtmlThermal(
         const timer = setTimeout(() => {
           if (!settled) {
             settled = true;
-            reject(
-              new Error(
-                'تأخرت الطابعة عن الاستجابة (12 ثانية) — غالباً منفذ USB في تعريف الطابعة غير صحيح أو الطابعة متوقفة. اضغط «فحص الطابعة» أو «خصائص الطابعة» لتصحيح المنفذ.'
-              )
-            );
+            reject(new Error('تأخرت الطابعة عن الاستجابة — تأكد من توصيلها وتشغيلها'));
           }
         }, 12000);
 

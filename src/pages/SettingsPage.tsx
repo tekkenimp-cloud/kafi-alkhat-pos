@@ -697,10 +697,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </label>
               <select
                 value={form.receipt_printer || ''}
-                onChange={(e) => {
+                onChange={async (e) => {
                   const val = e.target.value;
-                  setForm({ ...form, receipt_printer: val });
+                  setForm((prev) => ({ ...prev, receipt_printer: val }));
                   loadPrinters(val);
+                  try {
+                    const updated = await api.updateSettings({ receipt_printer: val });
+                    onSettingsUpdated(updated);
+                    onToast(`تم تعيين طابعة الفواتير: ${val || 'افتراضية الويندوز'} ✓`, 'success');
+                  } catch {
+                    // ignore
+                  }
                 }}
                 className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-[#1A110C] border border-[#D3B08A] dark:border-[#4A3528] text-xs font-extrabold"
               >
@@ -724,7 +731,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </label>
               <select
                 value={form.kitchen_printer || ''}
-                onChange={(e) => setForm({ ...form, kitchen_printer: e.target.value })}
+                onChange={async (e) => {
+                  const val = e.target.value;
+                  setForm((prev) => ({ ...prev, kitchen_printer: val }));
+                  try {
+                    const updated = await api.updateSettings({ kitchen_printer: val });
+                    onSettingsUpdated(updated);
+                  } catch {
+                    // ignore
+                  }
+                }}
                 className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#1A110C] border border-[#D3B08A] dark:border-[#4A3528] text-xs font-bold"
               >
                 <option value="">نفس طابعة فواتير الكاشير</option>

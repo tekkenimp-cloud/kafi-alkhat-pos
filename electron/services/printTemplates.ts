@@ -57,16 +57,16 @@ export function buildCustomerReceiptHtml(
   @page { margin: 0; }
   * { box-sizing: border-box; }
   html, body {
-    width: ${printWidth};
+    width: 100%;
     margin: 0;
     padding: 0;
     background: #fff;
   }
   body {
-    padding: 6px 4px 12px;
+    padding: 6px 6px 14px;
     font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
     color: #000;
-    font-size: ${is58 ? '11px' : '12px'};
+    font-size: ${is58 ? '11px' : '12.5px'};
     line-height: 1.45;
   }
   .center { text-align: center; }
@@ -140,9 +140,10 @@ export function buildKitchenTicketHtml(
 <meta charset="utf-8" />
 <style>
   @page { margin: 0; }
-  html, body { width: ${printWidth}; margin: 0; padding: 0; background: #fff; }
+  * { box-sizing: border-box; }
+  html, body { width: 100%; margin: 0; padding: 0; background: #fff; }
   body {
-    padding: 6px 4px 12px;
+    padding: 6px 6px 14px;
     font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
     color: #000;
     font-size: 13px;
@@ -327,12 +328,13 @@ export function buildReturnReceiptHtml(
 <meta charset="utf-8" />
 <style>
   @page { margin: 0; }
-  html, body { width: ${printWidth}; margin: 0; padding: 0; background: #fff; }
+  * { box-sizing: border-box; }
+  html, body { width: 100%; margin: 0; padding: 0; background: #fff; }
   body {
-    padding: 6px 4px 12px;
+    padding: 6px 6px 14px;
     font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
     color: #000;
-    font-size: ${is58 ? '11px' : '12px'};
+    font-size: ${is58 ? '11px' : '12.5px'};
   }
   .center { text-align: center; }
   .brand { font-size: 17px; font-weight: 900; }
@@ -385,12 +387,13 @@ export function buildWorkerShiftSlipHtml(
 <meta charset="utf-8" />
 <style>
   @page { margin: 0; }
-  html, body { width: ${printWidth}; margin: 0; padding: 0; background: #fff; }
+  * { box-sizing: border-box; }
+  html, body { width: 100%; margin: 0; padding: 0; background: #fff; }
   body {
-    padding: 6px 4px 12px;
+    padding: 6px 6px 14px;
     font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
     color: #000;
-    font-size: ${is58 ? '11px' : '12px'};
+    font-size: ${is58 ? '11px' : '12.5px'};
   }
   .center { text-align: center; }
   .brand { font-size: 17px; font-weight: 900; }
@@ -448,12 +451,13 @@ export function buildTestReceiptHtml(
 <meta charset="utf-8" />
 <style>
   @page { margin: 0; }
-  html, body { width: ${printWidth}; margin: 0; padding: 0; background: #fff; }
+  * { box-sizing: border-box; }
+  html, body { width: 100%; margin: 0; padding: 0; background: #fff; }
   body {
-    padding: 8px 4px 14px;
+    padding: 8px 6px 14px;
     font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
     color: #000;
-    font-size: 12px;
+    font-size: 12.5px;
     text-align: center;
   }
   .brand { font-size: 18px; font-weight: 900; }

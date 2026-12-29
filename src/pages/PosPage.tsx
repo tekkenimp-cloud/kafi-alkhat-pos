@@ -338,11 +338,12 @@ export const PosPage: React.FC<PosPageProps> = ({
       setLastOrder(created);
       await onDataChanged();
 
+      let printErrorMsg = '';
       if (shouldPrint || settings.auto_print_receipt) {
         try {
           await api.printReceipt(created.id);
-        } catch {
-          // Print dialog cancelled or no printer — sale still saved!
+        } catch (printErr: unknown) {
+          printErrorMsg = printErr instanceof Error ? printErr.message : 'تعذرت الطباعة';
         }
       }
       if (settings.auto_print_kitchen) {
@@ -357,7 +358,11 @@ export const PosPage: React.FC<PosPageProps> = ({
         created.payment_method === 'cash' && created.change_amount > 0
           ? ` — الباقي: ${fmtMoney(created.change_amount, currency)}`
           : '';
-      onToast(`تم إصدار الفاتورة ${created.invoice_no} (${fmtMoney(created.total, currency)})${changeMsg}`, 'success');
+      if (printErrorMsg) {
+        onToast(`تم حفظ الفاتورة ${created.invoice_no} لكن تعذرت الطباعة: ${printErrorMsg}`, 'error');
+      } else {
+        onToast(`تم إصدار الفاتورة ${created.invoice_no} (${fmtMoney(created.total, currency)})${changeMsg}`, 'success');
+      }
       clearCart();
     } catch (err: unknown) {
       onToast(err instanceof Error ? err.message : 'حدث خطأ أثناء إتمام البيع', 'error');
