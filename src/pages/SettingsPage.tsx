@@ -20,7 +20,14 @@ import {
   X,
   Sliders,
 } from 'lucide-react';
-import type { AppInfo, AppSettings, UpdateStatus, UserAccount, UserPermissions } from '../types/pos';
+import type {
+  AppInfo,
+  AppSettings,
+  PrinterDeviceInfo,
+  UpdateStatus,
+  UserAccount,
+  UserPermissions,
+} from '../types/pos';
 import { api } from '../lib/api';
 
 interface SettingsPageProps {
@@ -53,6 +60,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [form, setForm] = useState<AppSettings>(settings);
   const [saving, setSaving] = useState(false);
 
+  // Connected Windows Printers
+  const [printers, setPrinters] = useState<PrinterDeviceInfo[]>([]);
+  const [loadingPrinters, setLoadingPrinters] = useState(false);
+  const [testingPrint, setTestingPrint] = useState(false);
+
   // User accounts & permissions management
   const [users, setUsers] = useState<UserAccount[]>([]);
   const [defaultPerms, setDefaultPerms] = useState<UserPermissions | null>(null);
@@ -76,9 +88,38 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }
   };
 
+  const loadPrinters = async () => {
+    setLoadingPrinters(true);
+    try {
+      const list = await api.listPrinters();
+      setPrinters(list);
+    } catch {
+      // ignore
+    } finally {
+      setLoadingPrinters(false);
+    }
+  };
+
   useEffect(() => {
     loadUsersAndPerms();
+    loadPrinters();
   }, []);
+
+  const handleTestPrint = async () => {
+    setTestingPrint(true);
+    try {
+      await api.testPrint({
+        deviceName: form.receipt_printer,
+        receiptWidth: form.receipt_width,
+        silent: form.silent_print,
+      });
+      onToast('تم إرسال ورقة اختبار الطباعة بنجاح ✓', 'success');
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'تعذر اختبار الطباعة — تأكد من تشغيل الطابعة', 'error');
+    } finally {
+      setTestingPrint(false);
+    }
+  };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -109,7 +150,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         id: editingUserId ?? undefined,
         name: userName.trim(),
         phone: userPhone.trim(),
-        pin: userPin.trim(),
+        pin: userPin.trim() || undefined,
         role: userRole,
         active: true,
       });
@@ -150,7 +191,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         id: u.id,
         name: u.name,
         phone: u.phone,
-        pin: u.pin || '1345',
         role: u.role,
         active: !u.active,
       });
@@ -288,7 +328,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             type="text"
             value={userPin}
             onChange={(e) => setUserPin(e.target.value)}
-            placeholder="الرمز السري (4 أرقام+) *"
+            placeholder={editingUserId ? 'رمز سري جديد (اختياري عند التعديل)' : 'الرمز السري (4 أرقام+) *'}
             dir="ltr"
             className="px-3 py-2 rounded-xl text-xs font-extrabold text-right font-mono bg-white dark:bg-[#231812] border border-[#D3B08A] dark:border-[#4A3528]"
           />
@@ -333,9 +373,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   <span className="font-mono font-bold opacity-80" dir="ltr">
                     📞 {u.phone || '-'}
                   </span>
-                  <span className="font-mono font-black text-[#B06620] dark:text-[#F4B860]">
-                    🔑 {u.pin}
-                  </span>
                   <span
                     className={`px-2 py-0.5 rounded-full font-bold ${
                       u.active
@@ -343,7 +380,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         : 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300'
                     }`}
                   >
-                    {u.active ? 'نشط' : 'موقوف'}
+                    {u.active ? 'نشط' : 'موقوف / بانتظار التفعيل'}
                   </span>
                 </div>
 
@@ -354,7 +391,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       setEditingUserId(u.id);
                       setUserName(u.name);
                       setUserPhone(u.phone);
-                      setUserPin(u.pin || '');
+                      setUserPin('');
                       setUserRole(u.role);
                     }}
                     className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-white dark:bg-[#2D1D14] border border-[#D3B08A] hover:bg-[#C87D2F] hover:text-white transition"
@@ -616,9 +653,86 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
         {/* Printer & Backup */}
         <div className="p-5 rounded-2xl bg-white dark:bg-[#231812] border border-[#E5D1B8] dark:border-[#3D2B20] space-y-4">
-          <h3 className="font-black text-base flex items-center gap-2">
-            <Printer className="w-4 h-4 text-[#C87D2F]" /> إعدادات الطباعة والنسخ الاحتياطي
-          </h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-black text-base flex items-center gap-2">
+              <Printer className="w-4 h-4 text-[#C87D2F]" /> إعدادات الطباعة والفواتير والنسخ الاحتياطي
+            </h3>
+            <button
+              type="button"
+              onClick={loadPrinters}
+              disabled={loadingPrinters}
+              className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-extrabold bg-[#FAF6F0] dark:bg-[#1A110C] border border-[#D3B08A] hover:border-[#C87D2F] transition"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingPrinters ? 'animate-spin' : ''}`} />
+              <span>تحديث الطابعات</span>
+            </button>
+          </div>
+
+          {/* Default Receipt Printer Selector */}
+          <div className="p-3.5 rounded-xl bg-amber-50/75 dark:bg-amber-950/25 border-2 border-[#C87D2F]/50 space-y-3">
+            <div>
+              <label className="block text-xs font-black text-[#2D1D14] dark:text-[#F4B860] mb-1">
+                🖨️ الطابعة الافتراضية لفواتير الكاشير
+              </label>
+              <select
+                value={form.receipt_printer || ''}
+                onChange={(e) => setForm({ ...form, receipt_printer: e.target.value })}
+                className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-[#1A110C] border border-[#D3B08A] dark:border-[#4A3528] text-xs font-extrabold"
+              >
+                <option value="">الطابعة الافتراضية لويندوز (تلقائي)</option>
+                {printers.map((p) => (
+                  <option key={p.name} value={p.name}>
+                    {p.displayName} {p.isDefault ? '★ (افتراضية الويندوز)' : ''}
+                  </option>
+                ))}
+              </select>
+              {printers.length === 0 && (
+                <div className="text-[11px] text-amber-800 dark:text-amber-300 mt-1 font-semibold">
+                  لم يتم العثور على طابعات مثبّتة — تأكد من توصيل الطابعة واضغط «تحديث الطابعات».
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold mb-1">
+                ☕ طابعة تذكرة الباريستا / المطبخ (اختياري)
+              </label>
+              <select
+                value={form.kitchen_printer || ''}
+                onChange={(e) => setForm({ ...form, kitchen_printer: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#1A110C] border border-[#D3B08A] dark:border-[#4A3528] text-xs font-bold"
+              >
+                <option value="">نفس طابعة فواتير الكاشير</option>
+                {printers.map((p) => (
+                  <option key={p.name} value={p.name}>
+                    {p.displayName} {p.isDefault ? '★' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.silent_print !== false}
+                  onChange={(e) => setForm({ ...form, silent_print: e.target.checked })}
+                  className="w-4 h-4 accent-[#C87D2F]"
+                />
+                <span className="text-xs font-extrabold">طباعة فورية مباشرة (بدون نافذة الطباعة)</span>
+              </label>
+
+              <button
+                type="button"
+                disabled={testingPrint}
+                onClick={handleTestPrint}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#2D1D14] hover:bg-[#3F281C] dark:bg-[#C87D2F] text-white text-xs font-black shadow transition disabled:opacity-50"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>{testingPrint ? 'جاري الطباعة...' : 'تجربة الطباعة الآن'}</span>
+              </button>
+            </div>
+          </div>
 
           <div>
             <label className="block text-xs font-bold mb-1.5">مقاس ورق طابعة الكاشير الحرارية</label>

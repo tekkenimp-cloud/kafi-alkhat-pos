@@ -10,6 +10,7 @@ import type {
   HeldOrder,
   MovementSummary,
   Order,
+  PrinterDeviceInfo,
   Product,
   PublicUserAccount,
   ReturnRecord,
@@ -47,7 +48,7 @@ declare global {
 
       listUsers: () => Promise<IpcResponse<UserAccount[]>>;
       verifyPin: (pin: string) => Promise<IpcResponse<UserAccount | null>>;
-      saveUser: (user: Partial<UserAccount> & { phone: string; pin: string }) => Promise<IpcResponse<UserAccount>>;
+      saveUser: (user: Partial<UserAccount> & { phone: string; pin?: string }) => Promise<IpcResponse<UserAccount>>;
       updateUserPermissions: (
         userId: number,
         permissions: Partial<UserPermissions>
@@ -162,6 +163,12 @@ declare global {
       getAnalytics: (from: string, to: string) => Promise<IpcResponse<AnalyticsReport>>;
       exportOrdersCsv: (from: string, to: string) => Promise<IpcResponse<{ saved: boolean; filePath?: string }>>;
 
+      listPrinters: () => Promise<IpcResponse<PrinterDeviceInfo[]>>;
+      testPrint: (opts?: {
+        deviceName?: string;
+        receiptWidth?: string;
+        silent?: boolean;
+      }) => Promise<IpcResponse<{ printed: boolean }>>;
       printReceipt: (orderId: number) => Promise<IpcResponse<{ printed: boolean }>>;
       printReturnReceipt: (returnId: number) => Promise<IpcResponse<{ printed: boolean }>>;
       printWorkerShiftSlip: (cashierId?: number | null) => Promise<IpcResponse<{ printed: boolean }>>;
@@ -204,7 +211,7 @@ export const api = {
 
   listUsers: () => unwrap(window.kafiApi.listUsers()),
   verifyPin: (pin: string) => unwrap(window.kafiApi.verifyPin(pin)),
-  saveUser: (user: Partial<UserAccount> & { phone: string; pin: string }) => unwrap(window.kafiApi.saveUser(user)),
+  saveUser: (user: Partial<UserAccount> & { phone: string; pin?: string }) => unwrap(window.kafiApi.saveUser(user)),
   updateUserPermissions: (userId: number, permissions: Partial<UserPermissions>) =>
     unwrap(window.kafiApi.updateUserPermissions(userId, permissions)),
   getDefaultWorkerPermissions: () => unwrap(window.kafiApi.getDefaultWorkerPermissions()),
@@ -264,6 +271,9 @@ export const api = {
   getAnalytics: (from: string, to: string) => unwrap(window.kafiApi.getAnalytics(from, to)),
   exportOrdersCsv: (from: string, to: string) => unwrap(window.kafiApi.exportOrdersCsv(from, to)),
 
+  listPrinters: () => unwrap(window.kafiApi.listPrinters()),
+  testPrint: (opts?: { deviceName?: string; receiptWidth?: string; silent?: boolean }) =>
+    unwrap(window.kafiApi.testPrint(opts)),
   printReceipt: (orderId: number) => unwrap(window.kafiApi.printReceipt(orderId)),
   printReturnReceipt: (returnId: number) => unwrap(window.kafiApi.printReturnReceipt(returnId)),
   printWorkerShiftSlip: (cashierId?: number | null) => unwrap(window.kafiApi.printWorkerShiftSlip(cashierId)),

@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import initSqlJs, { Database as SqlJsDatabase, SqlValue } from 'sql.js';
@@ -141,7 +142,7 @@ export interface UserInput {
   name: string;
   phone: string;
   role: 'admin' | 'cashier';
-  pin: string;
+  pin?: string;
   active?: boolean;
   permissions?: Partial<UserPermissionsMap>;
 }
@@ -204,8 +205,48 @@ function normalizePermissions(
   };
 }
 
+const SCRYPT_PREFIX = 'scrypt$';
+
+function isHashedPin(stored: string): boolean {
+  return typeof stored === 'string' && stored.startsWith(SCRYPT_PREFIX) && stored.split('$').length === 3;
+}
+
+function hashPin(pin: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(pin, salt, 64).toString('hex');
+  return `${SCRYPT_PREFIX}${salt}$${derived}`;
+}
+
+function verifyStoredPin(plainPin: string, storedPin: string): boolean {
+  if (!plainPin || !storedPin) return false;
+  if (isHashedPin(storedPin)) {
+    const [, salt, hashHex] = storedPin.split('$');
+    if (!salt || !hashHex) return false;
+    try {
+      const derived = crypto.scryptSync(plainPin, salt, 64);
+      const expected = Buffer.from(hashHex, 'hex');
+      return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+    } catch {
+      return false;
+    }
+  }
+  const a = Buffer.from(plainPin, 'utf8');
+  const b = Buffer.from(storedPin, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function toDirhams(v: number): number {
+  const n = Number(v || 0);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round((n + (n >= 0 ? 1e-9 : -1e-9)) * 100);
+}
+
+function fromDirhams(dirhams: number): number {
+  return Math.round(dirhams) / 100;
+}
+
 function roundMoney(v: number): number {
-  return Math.round((Number(v || 0) + Number.EPSILON) * 100) / 100;
+  return fromDirhams(toDirhams(v));
 }
 
 function nowIsoLocal(): string {
@@ -214,7 +255,7 @@ function nowIsoLocal(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-function todayDateStr(): string {
+export function todayDateStr(): string {
   return nowIsoLocal().slice(0, 10);
 }
 
@@ -331,6 +372,22 @@ export class CafeDatabase {
     this.db.run(sql, params);
     const res = this.get<{ id: number }>('SELECT last_insert_rowid() as id');
     return Number(res?.id || 0);
+  }
+
+  private inTransaction<T>(fn: () => T): T {
+    this.db.run('BEGIN TRANSACTION');
+    try {
+      const res = fn();
+      this.db.run('COMMIT');
+      return res;
+    } catch (err) {
+      try {
+        this.db.run('ROLLBACK');
+      } catch {
+        // ignore rollback error if transaction wasn't active
+      }
+      throw err;
+    }
   }
 
   private createSchema(): void {
@@ -576,11 +633,15 @@ export class CafeDatabase {
     }
 
     // Migrate old default admin PIN '1234' -> '1345' (client's '2' key is broken on their POS PC!)
-    const adminOldPin = this.get<{ id: number }>(
-      "SELECT id FROM users WHERE role = 'admin' AND pin = '1234'"
-    );
-    if (adminOldPin) {
-      this.db.run("UPDATE users SET pin = '1345' WHERE role = 'admin' AND pin = '1234'");
+    // and upgrade any legacy plaintext PINs in place to salted scrypt hashes without changing user PINs.
+    const allUsers = this.all<{ id: number; role: string; pin: string }>('SELECT id, role, pin FROM users');
+    for (const u of allUsers) {
+      const storedPin = String(u.pin || '');
+      if (u.role === 'admin' && verifyStoredPin('1234', storedPin)) {
+        this.db.run('UPDATE users SET pin = ? WHERE id = ?', [hashPin('1345'), u.id]);
+      } else if (storedPin && !isHashedPin(storedPin)) {
+        this.db.run('UPDATE users SET pin = ? WHERE id = ?', [hashPin(storedPin), u.id]);
+      }
     }
 
     // Backfill default cashier phone on upgraded databases if empty
@@ -609,7 +670,7 @@ export class CafeDatabase {
       }
     }
 
-    // Seed default admin with PIN '1345' (no digit '2')
+    // Seed default admin with PIN '1345' (no digit '2'), stored as salted scrypt hash
     const userCount = Number(this.get<{ c: number }>('SELECT COUNT(*) as c FROM users')?.c || 0);
     if (userCount === 0) {
       const now = nowIsoLocal();
@@ -619,7 +680,7 @@ export class CafeDatabase {
           'صاحب القهوة (المدير)',
           '0910000000',
           'admin',
-          '1345',
+          hashPin('1345'),
           JSON.stringify(ALL_ADMIN_PERMISSIONS),
           now,
         ]
@@ -676,6 +737,9 @@ export class CafeDatabase {
       receipt_footer: map.receipt_footer,
       currency: map.currency || 'د.ل',
       receipt_width: map.receipt_width === '58mm' ? '58mm' : '80mm',
+      receipt_printer: map.receipt_printer || '',
+      kitchen_printer: map.kitchen_printer || '',
+      silent_print: map.silent_print !== 'false',
       auto_print_receipt: map.auto_print_receipt === 'true',
       auto_print_kitchen: map.auto_print_kitchen === 'true',
       tables_count: Math.max(1, Number(map.tables_count || 12)),
@@ -694,6 +758,9 @@ export class CafeDatabase {
       'receipt_footer',
       'currency',
       'receipt_width',
+      'receipt_printer',
+      'kitchen_printer',
+      'silent_print',
       'auto_print_receipt',
       'auto_print_kitchen',
       'tables_count',
@@ -731,10 +798,10 @@ export class CafeDatabase {
     return normalized;
   }
 
-  private formatUserRow(u: Record<string, unknown>, includePin = false): Record<string, unknown> {
+  private formatUserRow(u: Record<string, unknown>): Record<string, unknown> {
     const role = String(u.role || 'cashier');
     const perms = normalizePermissions(role, String(u.permissions_json || ''), this.getDefaultWorkerPermissions());
-    const out: Record<string, unknown> = {
+    return {
       id: Number(u.id),
       name: String(u.name),
       phone: String(u.phone || ''),
@@ -743,10 +810,6 @@ export class CafeDatabase {
       permissions: perms,
       created_at: String(u.created_at || ''),
     };
-    if (includePin) {
-      out.pin = String(u.pin || '');
-    }
-    return out;
   }
 
   getUserById(id: number): Record<string, unknown> | null {
@@ -755,7 +818,7 @@ export class CafeDatabase {
       [id]
     );
     if (!row) return null;
-    return this.formatUserRow(row, false);
+    return this.formatUserRow(row);
   }
 
   listPublicUsers(): Array<Record<string, unknown>> {
@@ -765,26 +828,36 @@ export class CafeDatabase {
   }
 
   hasDefaultAdminCredentials(): boolean {
-    const def = this.get(
-      "SELECT id FROM users WHERE role = 'admin' AND phone = '0910000000' AND pin = '1345' AND active = 1"
+    const def = this.get<{ pin: string }>(
+      "SELECT pin FROM users WHERE role = 'admin' AND phone = '0910000000' AND active = 1"
     );
-    return Boolean(def);
+    if (!def) return false;
+    return verifyStoredPin('1345', String(def.pin || ''));
   }
 
   listUsers(): Array<Record<string, unknown>> {
     return this.all<Record<string, unknown>>(
-      "SELECT id, name, phone, role, pin, active, permissions_json, created_at FROM users ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, id ASC"
-    ).map((u) => this.formatUserRow(u, true));
+      "SELECT id, name, phone, role, active, permissions_json, created_at FROM users ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, id ASC"
+    ).map((u) => this.formatUserRow(u));
   }
 
   verifyPin(pin: string): Record<string, unknown> | null {
     const clean = String(pin || '').trim();
-    const user = this.get<Record<string, unknown>>(
-      'SELECT id, name, phone, role, active, permissions_json, created_at FROM users WHERE pin = ? AND active = 1',
-      [clean]
+    if (!clean) return null;
+    const users = this.all<Record<string, unknown>>(
+      'SELECT id, name, phone, role, pin, active, permissions_json, created_at FROM users WHERE active = 1'
     );
-    if (!user) return null;
-    return this.formatUserRow(user, false);
+    for (const user of users) {
+      const storedPin = String(user.pin || '');
+      if (verifyStoredPin(clean, storedPin)) {
+        if (!isHashedPin(storedPin)) {
+          this.db.run('UPDATE users SET pin = ? WHERE id = ?', [hashPin(clean), Number(user.id)]);
+          this.persist();
+        }
+        return this.formatUserRow(user);
+      }
+    }
+    return null;
   }
 
   loginUser(phone: string, pin: string): Record<string, unknown> {
@@ -801,12 +874,18 @@ export class CafeDatabase {
       throw new Error('رقم الهاتف غير مسجل — يمكنك إنشاء حساب جديد');
     }
     if (!user.active) {
-      throw new Error('هذا الحساب موقوف حالياً — راجع مدير الكافي');
+      throw new Error('هذا الحساب موقوف أو بانتظار موافقة المدير — راجع مدير الكافي');
     }
-    if (String(user.pin) !== cleanPin) {
+    const storedPin = String(user.pin || '');
+    if (!verifyStoredPin(cleanPin, storedPin)) {
       throw new Error('الرمز السري غير صحيح');
     }
-    return this.formatUserRow(user, false);
+    // Transparently upgrade any legacy plaintext PIN on login
+    if (!isHashedPin(storedPin)) {
+      this.db.run('UPDATE users SET pin = ? WHERE id = ?', [hashPin(cleanPin), Number(user.id)]);
+      this.persist();
+    }
+    return this.formatUserRow(user);
   }
 
   registerWorkerAccount(input: RegisterWorkerInput): Record<string, unknown> {
@@ -824,9 +903,10 @@ export class CafeDatabase {
     }
 
     const defaultPerms = this.getDefaultWorkerPermissions();
+    // Self-registered accounts start inactive (pending manager approval)
     const id = this.run(
-      'INSERT INTO users (name, phone, role, pin, active, permissions_json, created_at) VALUES (?, ?, ?, ?, 1, ?, ?)',
-      [name, phone, 'cashier', pin, JSON.stringify(defaultPerms), nowIsoLocal()]
+      'INSERT INTO users (name, phone, role, pin, active, permissions_json, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)',
+      [name, phone, 'cashier', hashPin(pin), JSON.stringify(defaultPerms), nowIsoLocal()]
     );
     this.persist();
     return this.getUserById(id)!;
@@ -838,7 +918,12 @@ export class CafeDatabase {
     const pin = String(input.pin || '').trim();
     if (!name) throw new Error('يرجى إدخال اسم المستخدم');
     if (phone.length < 7) throw new Error('يرجى إدخال رقم هاتف صحيح (7 أرقام على الأقل)');
-    if (pin.length < 4) throw new Error('الرمز السري يجب أن يكون 4 أرقام على الأقل');
+    if (!input.id && pin.length < 4) {
+      throw new Error('الرمز السري يجب أن يكون 4 أرقام على الأقل');
+    }
+    if (input.id && pin && pin.length < 4) {
+      throw new Error('الرمز السري يجب أن يكون 4 أرقام على الأقل');
+    }
 
     const phoneConflict = this.get<{ id: number }>('SELECT id FROM users WHERE phone = ? AND id != ?', [
       phone,
@@ -871,42 +956,48 @@ export class CafeDatabase {
         ? normalizePermissions(input.role, { ...basePerms, ...input.permissions }, basePerms)
         : basePerms;
 
-      this.db.run(
-        'UPDATE users SET name = ?, phone = ?, role = ?, pin = ?, active = ?, permissions_json = ? WHERE id = ?',
-        [
-          name,
-          phone,
-          input.role,
-          pin,
-          input.active === false ? 0 : 1,
-          JSON.stringify(nextPerms),
-          input.id,
-        ]
-      );
+      if (pin) {
+        this.db.run(
+          'UPDATE users SET name = ?, phone = ?, role = ?, pin = ?, active = ?, permissions_json = ? WHERE id = ?',
+          [
+            name,
+            phone,
+            input.role,
+            hashPin(pin),
+            input.active === false ? 0 : 1,
+            JSON.stringify(nextPerms),
+            input.id,
+          ]
+        );
+      } else {
+        this.db.run(
+          'UPDATE users SET name = ?, phone = ?, role = ?, active = ?, permissions_json = ? WHERE id = ?',
+          [
+            name,
+            phone,
+            input.role,
+            input.active === false ? 0 : 1,
+            JSON.stringify(nextPerms),
+            input.id,
+          ]
+        );
+      }
       this.persist();
-      const row = this.get<Record<string, unknown>>(
-        'SELECT id, name, phone, role, pin, active, permissions_json, created_at FROM users WHERE id = ?',
-        [input.id]
-      )!;
-      return this.formatUserRow(row, true);
+      return this.getUserById(input.id)!;
     }
 
     const perms = normalizePermissions(input.role, input.permissions, this.getDefaultWorkerPermissions());
     const id = this.run(
       'INSERT INTO users (name, phone, role, pin, active, permissions_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [name, phone, input.role, pin, input.active === false ? 0 : 1, JSON.stringify(perms), nowIsoLocal()]
+      [name, phone, input.role, hashPin(pin), input.active === false ? 0 : 1, JSON.stringify(perms), nowIsoLocal()]
     );
     this.persist();
-    const row = this.get<Record<string, unknown>>(
-      'SELECT id, name, phone, role, pin, active, permissions_json, created_at FROM users WHERE id = ?',
-      [id]
-    )!;
-    return this.formatUserRow(row, true);
+    return this.getUserById(id)!;
   }
 
   updateUserPermissions(userId: number, permissions: Partial<UserPermissionsMap>): Record<string, unknown> {
     const row = this.get<Record<string, unknown>>(
-      'SELECT id, name, phone, role, pin, active, permissions_json, created_at FROM users WHERE id = ?',
+      'SELECT id, name, phone, role, active, permissions_json, created_at FROM users WHERE id = ?',
       [userId]
     );
     if (!row) throw new Error('الحساب غير موجود');
@@ -915,11 +1006,7 @@ export class CafeDatabase {
     const nextPerms = normalizePermissions(role, { ...curPerms, ...permissions }, curPerms);
     this.db.run('UPDATE users SET permissions_json = ? WHERE id = ?', [JSON.stringify(nextPerms), userId]);
     this.persist();
-    const updated = this.get<Record<string, unknown>>(
-      'SELECT id, name, phone, role, pin, active, permissions_json, created_at FROM users WHERE id = ?',
-      [userId]
-    )!;
-    return this.formatUserRow(updated, true);
+    return this.getUserById(userId)!;
   }
 
   deleteUser(id: number): void {
@@ -1198,39 +1285,82 @@ export class CafeDatabase {
       throw new Error('يرجى اختيار الزبون عند البيع على الحساب (آجل)');
     }
 
-    const shiftId = this.ensureOpenShift();
     const now = nowIsoLocal();
+    const requestedStockByProduct = new Map<number, number>();
 
-    // Refresh unit_cost from products table for accuracy
+    // Validate quantities, read authoritative price/cost from products table, and check stock
     const normalizedItems = input.items.map((item) => {
-      const qty = Math.max(0.01, Number(item.qty || 1));
-      const unit_price = roundMoney(Number(item.unit_price));
-      const dbProd = this.get<{ cost_price: number; track_stock: number; stock_qty: number }>(
-        'SELECT cost_price, track_stock, stock_qty FROM products WHERE id = ?',
+      const rawQty = Number(item.qty);
+      if (!Number.isFinite(rawQty) || rawQty <= 0) {
+        throw new Error('الكمية يجب أن تكون رقماً موجباً أكبر من صفر');
+      }
+      const qty = roundMoney(rawQty);
+      if (qty <= 0) {
+        throw new Error('الكمية يجب أن تكون أكبر من صفر');
+      }
+
+      const dbProd = this.get<{
+        id: number;
+        name: string;
+        category_id: string;
+        category_name: string | null;
+        price: number;
+        cost_price: number;
+        track_stock: number;
+        stock_qty: number;
+      }>(
+        `SELECT p.id, p.name, p.category_id, c.name as category_name, p.price, p.cost_price, p.track_stock, p.stock_qty
+         FROM products p
+         LEFT JOIN categories c ON c.id = p.category_id
+         WHERE p.id = ?`,
         [item.product_id]
       );
-      const unit_cost = roundMoney(dbProd ? Number(dbProd.cost_price) : Number(item.unit_cost || 0));
+      if (!dbProd) {
+        throw new Error(`المنتج غير موجود في القائمة (رقم ${item.product_id})`);
+      }
+
+      const unit_price = roundMoney(Number(dbProd.price));
+      const unit_cost = roundMoney(Number(dbProd.cost_price));
+      const trackStock = Boolean(dbProd.track_stock);
+      if (trackStock) {
+        const totalForProd = roundMoney((requestedStockByProduct.get(dbProd.id) || 0) + qty);
+        requestedStockByProduct.set(dbProd.id, totalForProd);
+        if (totalForProd > Number(dbProd.stock_qty) + 1e-6) {
+          throw new Error(
+            `الكمية المطلوبة من "${dbProd.name}" (${totalForProd}) أكبر من المخزون المتوفر (${Number(dbProd.stock_qty)})`
+          );
+        }
+      }
+
       return {
         ...item,
+        product_name: String(dbProd.name),
+        category_id: String(dbProd.category_id || item.category_id || ''),
+        category_name: String(dbProd.category_name || item.category_name || ''),
         qty,
         unit_price,
         unit_cost,
-        line_total: roundMoney(qty * unit_price),
-        line_cost: roundMoney(qty * unit_cost),
-        track_stock: dbProd ? Boolean(dbProd.track_stock) : false,
+        line_total: fromDirhams(toDirhams(qty * unit_price)),
+        line_cost: fromDirhams(toDirhams(qty * unit_cost)),
+        track_stock: trackStock,
       };
     });
 
-    const subtotal = roundMoney(normalizedItems.reduce((sum, i) => sum + i.line_total, 0));
+    const subtotalDirhams = normalizedItems.reduce((sum, i) => sum + toDirhams(i.line_total), 0);
+    const subtotal = fromDirhams(subtotalDirhams);
     const discountType = input.discount_type || 'fixed';
-    const discountValue = Math.max(0, Number(input.discount_value || 0));
-    let discountAmount =
-      discountType === 'percent' ? roundMoney((subtotal * Math.min(100, discountValue)) / 100) : roundMoney(discountValue);
-    if (discountAmount > subtotal) discountAmount = subtotal;
+    const rawDiscount = Number(input.discount_value || 0);
+    const discountValue = Number.isFinite(rawDiscount) && rawDiscount > 0 ? rawDiscount : 0;
+    let discountDirhams =
+      discountType === 'percent'
+        ? Math.round((subtotalDirhams * Math.min(100, discountValue)) / 100)
+        : toDirhams(discountValue);
+    if (discountDirhams > subtotalDirhams) discountDirhams = subtotalDirhams;
+    const discountAmount = fromDirhams(discountDirhams);
 
-    const total = roundMoney(subtotal - discountAmount);
-    const totalCost = roundMoney(normalizedItems.reduce((sum, i) => sum + i.line_cost, 0));
-    const profit = roundMoney(total - totalCost);
+    const total = fromDirhams(subtotalDirhams - discountDirhams);
+    const totalCost = fromDirhams(normalizedItems.reduce((sum, i) => sum + toDirhams(i.line_cost), 0));
+    const profit = fromDirhams(toDirhams(total) - toDirhams(totalCost));
 
     let customerName = input.customer_name || '';
     if (input.customer_id) {
@@ -1253,71 +1383,83 @@ export class CafeDatabase {
           : roundMoney(Math.max(total, Number(input.amount_paid ?? total)));
     const changeAmount = input.payment_method === 'cash' ? roundMoney(Math.max(0, amountPaid - total)) : 0;
 
-    const invoiceNo = this.generateInvoiceNo();
-    const orderId = this.run(
-      `INSERT INTO orders
-        (invoice_no, shift_id, order_type, table_no, customer_id, customer_name,
-         subtotal, discount_type, discount_value, discount_amount, total, total_cost, profit,
-         payment_method, amount_paid, change_amount, status, void_reason, notes, cashier_id, cashier_name, cashier_phone, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', '', ?, ?, ?, ?, ?)`,
-      [
-        invoiceNo,
-        shiftId,
-        input.order_type || 'takeaway',
-        input.table_no ?? null,
-        input.customer_id ?? null,
-        customerName,
-        subtotal,
-        discountType,
-        discountValue,
-        discountAmount,
-        total,
-        totalCost,
-        profit,
-        input.payment_method,
-        amountPaid,
-        changeAmount,
-        input.notes || '',
-        input.cashier_id ?? null,
-        input.cashier_name || 'المدير',
-        input.cashier_phone || '',
-        now,
-      ]
-    );
-
-    for (const item of normalizedItems) {
-      this.db.run(
-        `INSERT INTO order_items
-          (order_id, product_id, product_name, category_id, category_name, qty, unit_price, unit_cost, line_total, line_cost, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    const orderId = this.inTransaction(() => {
+      const shiftId = this.ensureOpenShift();
+      const invoiceNo = this.generateInvoiceNo();
+      const newOrderId = this.run(
+        `INSERT INTO orders
+          (invoice_no, shift_id, order_type, table_no, customer_id, customer_name,
+           subtotal, discount_type, discount_value, discount_amount, total, total_cost, profit,
+           payment_method, amount_paid, change_amount, status, void_reason, notes, cashier_id, cashier_name, cashier_phone, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', '', ?, ?, ?, ?, ?)`,
         [
-          orderId,
-          item.product_id,
-          item.product_name,
-          item.category_id || '',
-          item.category_name || '',
-          item.qty,
-          item.unit_price,
-          item.unit_cost,
-          item.line_total,
-          item.line_cost,
-          item.notes || '',
+          invoiceNo,
+          shiftId,
+          input.order_type || 'takeaway',
+          input.table_no ?? null,
+          input.customer_id ?? null,
+          customerName,
+          subtotal,
+          discountType,
+          discountValue,
+          discountAmount,
+          total,
+          totalCost,
+          profit,
+          input.payment_method,
+          amountPaid,
+          changeAmount,
+          input.notes || '',
+          input.cashier_id ?? null,
+          input.cashier_name || 'المدير',
+          input.cashier_phone || '',
+          now,
         ]
       );
-      if (item.track_stock) {
-        this.db.run('UPDATE products SET stock_qty = MAX(0, stock_qty - ?) WHERE id = ?', [item.qty, item.product_id]);
+
+      for (const item of normalizedItems) {
+        this.db.run(
+          `INSERT INTO order_items
+            (order_id, product_id, product_name, category_id, category_name, qty, unit_price, unit_cost, line_total, line_cost, notes)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            newOrderId,
+            item.product_id,
+            item.product_name,
+            item.category_id || '',
+            item.category_name || '',
+            item.qty,
+            item.unit_price,
+            item.unit_cost,
+            item.line_total,
+            item.line_cost,
+            item.notes || '',
+          ]
+        );
+        if (item.track_stock) {
+          this.db.run(
+            'UPDATE products SET stock_qty = ROUND(stock_qty - ?, 4) WHERE id = ? AND track_stock = 1 AND stock_qty >= ?',
+            [item.qty, item.product_id, item.qty]
+          );
+          const changes = Number(this.get<{ c: number }>('SELECT changes() as c')?.c || 0);
+          if (changes === 0) {
+            throw new Error(`نفذت كمية "${item.product_name}" من المخزون أثناء إتمام الطلب`);
+          }
+        }
       }
-    }
 
-    if (input.payment_method === 'credit' && input.customer_id) {
-      this.db.run('UPDATE customers SET balance = ROUND(balance + ?, 2) WHERE id = ?', [total, input.customer_id]);
-    }
+      if (input.payment_method === 'credit' && input.customer_id) {
+        this.db.run('UPDATE customers SET balance = ROUND(balance + ?, 2) WHERE id = ?', [total, input.customer_id]);
+      }
 
-    if (input.held_order_id) {
-      this.db.run('DELETE FROM held_orders WHERE id = ?', [input.held_order_id]);
-    } else if (input.order_type === 'dine_in' && input.table_no) {
-      this.db.run("DELETE FROM held_orders WHERE order_type = 'dine_in' AND table_no = ?", [input.table_no]);
-    }
+      if (input.held_order_id) {
+        this.db.run('DELETE FROM held_orders WHERE id = ?', [input.held_order_id]);
+      } else if (input.order_type === 'dine_in' && input.table_no) {
+        this.db.run("DELETE FROM held_orders WHERE order_type = 'dine_in' AND table_no = ?", [input.table_no]);
+      }
+
+      return newOrderId;
+    });
 
     this.persist();
     return this.getOrder(orderId)!;
@@ -1574,69 +1716,72 @@ export class CafeDatabase {
     }
     const totalCostRefund = roundMoney(prepared.reduce((s, p) => s + p.line_cost, 0));
 
-    const shiftId = this.ensureOpenShift();
-    const returnNo = this.generateReturnNo();
     const now = nowIsoLocal();
     const reason = String(input.reason || 'استرجاع بناءً على طلب الزبون').trim();
 
-    const returnId = this.run(
-      `INSERT INTO returns
-        (return_no, order_id, invoice_no, shift_id, payment_method, total_refund, total_cost_refund,
-         reason, cashier_id, cashier_name, cashier_phone, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        returnNo,
-        input.order_id,
-        String(order.invoice_no),
-        shiftId,
-        String(order.payment_method || 'cash'),
-        totalRefund,
-        totalCostRefund,
-        reason,
-        input.cashier_id ?? null,
-        input.cashier_name || 'المدير',
-        input.cashier_phone || '',
-        now,
-      ]
-    );
-
-    for (const p of prepared) {
-      this.db.run(
-        `INSERT INTO return_items
-          (return_id, order_item_id, product_id, product_name, category_id, category_name,
-           qty, unit_price, unit_cost, line_refund, line_cost)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    const returnId = this.inTransaction(() => {
+      const shiftId = this.ensureOpenShift();
+      const returnNo = this.generateReturnNo();
+      const newReturnId = this.run(
+        `INSERT INTO returns
+          (return_no, order_id, invoice_no, shift_id, payment_method, total_refund, total_cost_refund,
+           reason, cashier_id, cashier_name, cashier_phone, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
-          returnId,
-          p.order_item_id,
-          p.product_id,
-          p.product_name,
-          p.category_id,
-          p.category_name,
-          p.qty,
-          p.unit_price,
-          p.unit_cost,
-          p.line_refund,
-          p.line_cost,
+          returnNo,
+          input.order_id,
+          String(order.invoice_no),
+          shiftId,
+          String(order.payment_method || 'cash'),
+          totalRefund,
+          totalCostRefund,
+          reason,
+          input.cashier_id ?? null,
+          input.cashier_name || 'المدير',
+          input.cashier_phone || '',
+          now,
         ]
       );
-      // Restore stock for tracked items
-      this.db.run('UPDATE products SET stock_qty = stock_qty + ? WHERE id = ? AND track_stock = 1', [
-        p.qty,
-        p.product_id,
-      ]);
-    }
 
-    // Reverse customer debt if original order was on credit
-    if (order.payment_method === 'credit' && order.customer_id) {
-      this.db.run('UPDATE customers SET balance = MAX(0, ROUND(balance - ?, 2)) WHERE id = ?', [
-        totalRefund,
-        Number(order.customer_id),
-      ]);
-    }
+      for (const p of prepared) {
+        this.db.run(
+          `INSERT INTO return_items
+            (return_id, order_item_id, product_id, product_name, category_id, category_name,
+             qty, unit_price, unit_cost, line_refund, line_cost)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            newReturnId,
+            p.order_item_id,
+            p.product_id,
+            p.product_name,
+            p.category_id,
+            p.category_name,
+            p.qty,
+            p.unit_price,
+            p.unit_cost,
+            p.line_refund,
+            p.line_cost,
+          ]
+        );
+        // Restore stock for tracked items
+        this.db.run('UPDATE products SET stock_qty = stock_qty + ? WHERE id = ? AND track_stock = 1', [
+          p.qty,
+          p.product_id,
+        ]);
+      }
 
-    const nextStatus = allReturned ? 'returned' : 'partially_returned';
-    this.db.run('UPDATE orders SET status = ? WHERE id = ?', [nextStatus, input.order_id]);
+      // Reverse customer debt if original order was on credit
+      if (order.payment_method === 'credit' && order.customer_id) {
+        this.db.run('UPDATE customers SET balance = MAX(0, ROUND(balance - ?, 2)) WHERE id = ?', [
+          totalRefund,
+          Number(order.customer_id),
+        ]);
+      }
+
+      const nextStatus = allReturned ? 'returned' : 'partially_returned';
+      this.db.run('UPDATE orders SET status = ? WHERE id = ?', [nextStatus, input.order_id]);
+      return newReturnId;
+    });
 
     this.persist();
     return this.getReturn(returnId)!;
@@ -1775,28 +1920,40 @@ export class CafeDatabase {
     const order = this.getOrder(id);
     if (!order) throw new Error('الفاتورة غير موجودة');
     if (order.status === 'voided') throw new Error('الفاتورة ملغاة مسبقاً');
+    if (order.status === 'partially_returned' || order.status === 'returned') {
+      throw new Error('لا يمكن إلغاء فاتورة مسجل عليها مرتجعات — يرجى إكمال استرجاع باقي الأصناف بدلاً من الإلغاء');
+    }
 
-    this.db.run("UPDATE orders SET status = 'voided', void_reason = ? WHERE id = ?", [
-      String(reason || 'إلغاء فاتورة').trim(),
-      id,
+    const shift = this.get<{ closed_at: string | null }>('SELECT closed_at FROM shifts WHERE id = ?', [
+      Number(order.shift_id),
     ]);
-
-    // Restore stock for tracked products
-    const items = (order.items as Array<Record<string, unknown>>) || [];
-    for (const item of items) {
-      this.db.run(
-        'UPDATE products SET stock_qty = stock_qty + ? WHERE id = ? AND track_stock = 1',
-        [Number(item.qty || 0), Number(item.product_id)]
-      );
+    if (shift?.closed_at) {
+      throw new Error('لا يمكن إلغاء أو تعديل فاتورة من وردية مغلقة مسبقاً');
     }
 
-    // Reverse customer debt if credit order
-    if (order.payment_method === 'credit' && order.customer_id) {
-      this.db.run('UPDATE customers SET balance = MAX(0, ROUND(balance - ?, 2)) WHERE id = ?', [
-        Number(order.total || 0),
-        Number(order.customer_id),
+    this.inTransaction(() => {
+      this.db.run("UPDATE orders SET status = 'voided', void_reason = ? WHERE id = ?", [
+        String(reason || 'إلغاء فاتورة').trim(),
+        id,
       ]);
-    }
+
+      // Restore stock for tracked products
+      const items = (order.items as Array<Record<string, unknown>>) || [];
+      for (const item of items) {
+        this.db.run(
+          'UPDATE products SET stock_qty = stock_qty + ? WHERE id = ? AND track_stock = 1',
+          [Number(item.qty || 0), Number(item.product_id)]
+        );
+      }
+
+      // Reverse customer debt if credit order
+      if (order.payment_method === 'credit' && order.customer_id) {
+        this.db.run('UPDATE customers SET balance = MAX(0, ROUND(balance - ?, 2)) WHERE id = ?', [
+          Number(order.total || 0),
+          Number(order.customer_id),
+        ]);
+      }
+    });
 
     this.persist();
     return this.getOrder(id)!;
@@ -1859,24 +2016,27 @@ export class CafeDatabase {
       throw new Error(`مبلغ التسديد (${amount} د.ل) أكبر من الدين الحالي (${customer.balance} د.ل)`);
     }
 
-    const shiftId = this.ensureOpenShift();
-    const id = this.run(
-      `INSERT INTO debt_payments (customer_id, shift_id, amount, payment_method, notes, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [
-        input.customer_id,
-        shiftId,
+    const id = this.inTransaction(() => {
+      const shiftId = this.ensureOpenShift();
+      const paymentId = this.run(
+        `INSERT INTO debt_payments (customer_id, shift_id, amount, payment_method, notes, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          input.customer_id,
+          shiftId,
+          amount,
+          input.payment_method || 'cash',
+          input.notes || '',
+          input.created_by || 'المدير',
+          nowIsoLocal(),
+        ]
+      );
+      this.db.run('UPDATE customers SET balance = MAX(0, ROUND(balance - ?, 2)) WHERE id = ?', [
         amount,
-        input.payment_method || 'cash',
-        input.notes || '',
-        input.created_by || 'المدير',
-        nowIsoLocal(),
-      ]
-    );
-    this.db.run('UPDATE customers SET balance = MAX(0, ROUND(balance - ?, 2)) WHERE id = ?', [
-      amount,
-      input.customer_id,
-    ]);
+        input.customer_id,
+      ]);
+      return paymentId;
+    });
     this.persist();
     return this.get('SELECT * FROM debt_payments WHERE id = ?', [id])!;
   }
@@ -1885,7 +2045,7 @@ export class CafeDatabase {
     const customer = this.get('SELECT * FROM customers WHERE id = ?', [customerId]);
     if (!customer) throw new Error('الزبون غير موجود');
     const orders = this.all(
-      "SELECT * FROM orders WHERE customer_id = ? AND status = 'completed' ORDER BY id DESC LIMIT 100",
+      "SELECT * FROM orders WHERE customer_id = ? AND status IN ('completed', 'partially_returned', 'returned') ORDER BY id DESC LIMIT 100",
       [customerId]
     );
     const payments = this.all(
@@ -2020,42 +2180,15 @@ export class CafeDatabase {
         `SELECT COUNT(DISTINCT oi.product_id) as c
          FROM order_items oi
          JOIN orders o ON o.id = oi.order_id
-         WHERE o.shift_id = ? AND o.status = 'completed' AND oi.unit_cost <= 0`,
+         WHERE o.shift_id = ? AND o.status IN ('completed', 'partially_returned') AND oi.unit_cost <= 0`,
         [shiftId]
       )?.c || 0
     );
 
-    const categories = this.all<Record<string, unknown>>(
-      `SELECT
-        oi.category_id,
-        COALESCE(NULLIF(oi.category_name, ''), 'أخرى') as category_name,
-        SUM(oi.qty) as qty,
-        ROUND(SUM(oi.line_total), 2) as revenue,
-        ROUND(SUM(oi.line_cost), 2) as cost,
-        ROUND(SUM(oi.line_total - oi.line_cost), 2) as profit
-       FROM order_items oi
-       JOIN orders o ON o.id = oi.order_id
-       WHERE o.shift_id = ? AND o.status = 'completed'
-       GROUP BY oi.category_id, oi.category_name
-       ORDER BY revenue DESC`,
-      [shiftId]
-    );
-
-    const topProducts = this.all<Record<string, unknown>>(
-      `SELECT
-        oi.product_id,
-        oi.product_name,
-        COALESCE(NULLIF(oi.category_name, ''), 'أخرى') as category_name,
-        SUM(oi.qty) as qty,
-        ROUND(SUM(oi.line_total), 2) as revenue,
-        ROUND(SUM(oi.line_cost), 2) as cost,
-        ROUND(SUM(oi.line_total - oi.line_cost), 2) as profit
-       FROM order_items oi
-       JOIN orders o ON o.id = oi.order_id
-       WHERE o.shift_id = ? AND o.status = 'completed'
-       GROUP BY oi.product_id, oi.product_name
-       ORDER BY qty DESC, revenue DESC
-       LIMIT 15`,
+    const { categories, topProducts } = this.computeCategoryAndProductBreakdowns(
+      'o.shift_id = ?',
+      [shiftId],
+      'r.shift_id = ?',
       [shiftId]
     );
 
@@ -2172,6 +2305,111 @@ export class CafeDatabase {
     };
   }
 
+  private computeCategoryAndProductBreakdowns(
+    orderWhereSql: string,
+    orderParams: SqlValue[],
+    returnWhereSql: string,
+    returnParams: SqlValue[]
+  ): { categories: Array<Record<string, unknown>>; topProducts: Array<Record<string, unknown>> } {
+    const grossCats = this.all<Record<string, unknown>>(
+      `SELECT
+        oi.category_id,
+        COALESCE(NULLIF(oi.category_name, ''), 'أخرى') as category_name,
+        SUM(oi.qty) as qty,
+        SUM(oi.line_total) as revenue,
+        SUM(oi.line_cost) as cost
+       FROM order_items oi
+       JOIN orders o ON o.id = oi.order_id
+       WHERE ${orderWhereSql} AND o.status IN ('completed', 'partially_returned', 'returned')
+       GROUP BY oi.category_id, COALESCE(NULLIF(oi.category_name, ''), 'أخرى')`,
+      orderParams
+    );
+
+    const retCats = this.all<Record<string, unknown>>(
+      `SELECT
+        ri.category_id,
+        COALESCE(NULLIF(ri.category_name, ''), 'أخرى') as category_name,
+        SUM(ri.qty) as qty,
+        SUM(ri.line_refund) as refund,
+        SUM(ri.line_cost) as cost
+       FROM return_items ri
+       JOIN returns r ON r.id = ri.return_id
+       WHERE ${returnWhereSql}
+       GROUP BY ri.category_id, COALESCE(NULLIF(ri.category_name, ''), 'أخرى')`,
+      returnParams
+    );
+    const retCatMap = new Map(retCats.map((c) => [`${String(c.category_id || '')}|${String(c.category_name)}`, c]));
+
+    const categories = grossCats
+      .map((c) => {
+        const ret = retCatMap.get(`${String(c.category_id || '')}|${String(c.category_name)}`);
+        const qty = Math.max(0, roundMoney(Number(c.qty || 0) - Number(ret?.qty || 0)));
+        const revenue = Math.max(0, roundMoney(Number(c.revenue || 0) - Number(ret?.refund || 0)));
+        const cost = Math.max(0, roundMoney(Number(c.cost || 0) - Number(ret?.cost || 0)));
+        return {
+          category_id: String(c.category_id || ''),
+          category_name: String(c.category_name || 'أخرى'),
+          qty,
+          revenue,
+          cost,
+          profit: roundMoney(revenue - cost),
+        };
+      })
+      .filter((c) => c.qty > 0 || c.revenue > 0)
+      .sort((a, b) => b.revenue - a.revenue);
+
+    const grossProds = this.all<Record<string, unknown>>(
+      `SELECT
+        oi.product_id,
+        oi.product_name,
+        COALESCE(NULLIF(oi.category_name, ''), 'أخرى') as category_name,
+        SUM(oi.qty) as qty,
+        SUM(oi.line_total) as revenue,
+        SUM(oi.line_cost) as cost
+       FROM order_items oi
+       JOIN orders o ON o.id = oi.order_id
+       WHERE ${orderWhereSql} AND o.status IN ('completed', 'partially_returned', 'returned')
+       GROUP BY oi.product_id, oi.product_name`,
+      orderParams
+    );
+
+    const retProds = this.all<Record<string, unknown>>(
+      `SELECT
+        ri.product_id,
+        SUM(ri.qty) as qty,
+        SUM(ri.line_refund) as refund,
+        SUM(ri.line_cost) as cost
+       FROM return_items ri
+       JOIN returns r ON r.id = ri.return_id
+       WHERE ${returnWhereSql}
+       GROUP BY ri.product_id`,
+      returnParams
+    );
+    const retProdMap = new Map(retProds.map((p) => [Number(p.product_id), p]));
+
+    const topProducts = grossProds
+      .map((p) => {
+        const ret = retProdMap.get(Number(p.product_id));
+        const qty = Math.max(0, roundMoney(Number(p.qty || 0) - Number(ret?.qty || 0)));
+        const revenue = Math.max(0, roundMoney(Number(p.revenue || 0) - Number(ret?.refund || 0)));
+        const cost = Math.max(0, roundMoney(Number(p.cost || 0) - Number(ret?.cost || 0)));
+        return {
+          product_id: Number(p.product_id),
+          product_name: String(p.product_name),
+          category_name: String(p.category_name || 'أخرى'),
+          qty,
+          revenue,
+          cost,
+          profit: roundMoney(revenue - cost),
+        };
+      })
+      .filter((p) => p.qty > 0 || p.revenue > 0)
+      .sort((a, b) => b.qty - a.qty || b.revenue - a.revenue)
+      .slice(0, 15);
+
+    return { categories, topProducts };
+  }
+
   getActiveShiftSummary(): Record<string, unknown> {
     const id = this.ensureOpenShift();
     return this.computeShiftSummary(id);
@@ -2190,85 +2428,92 @@ export class CafeDatabase {
   }
 
   recalculateActiveShiftCosts(): Record<string, unknown> {
-    const shiftId = this.ensureOpenShift();
-    // Update order_items unit_cost and line_cost from current products.cost_price for active shift
-    this.db.run(
-      `UPDATE order_items
-       SET unit_cost = COALESCE((SELECT cost_price FROM products WHERE products.id = order_items.product_id), unit_cost),
-           line_cost = ROUND(qty * COALESCE((SELECT cost_price FROM products WHERE products.id = order_items.product_id), unit_cost), 2)
-       WHERE order_id IN (SELECT id FROM orders WHERE shift_id = ? AND status = 'completed')`,
-      [shiftId]
-    );
-    // Recompute orders.total_cost & orders.profit
-    this.db.run(
-      `UPDATE orders
-       SET total_cost = COALESCE((SELECT ROUND(SUM(line_cost), 2) FROM order_items WHERE order_items.order_id = orders.id), 0),
-           profit = ROUND(total - COALESCE((SELECT ROUND(SUM(line_cost), 2) FROM order_items WHERE order_items.order_id = orders.id), 0), 2)
-       WHERE shift_id = ? AND status = 'completed'`,
-      [shiftId]
-    );
+    const shiftId = this.inTransaction(() => {
+      const sId = this.ensureOpenShift();
+      // Update order_items unit_cost and line_cost from current products.cost_price for active shift
+      this.db.run(
+        `UPDATE order_items
+         SET unit_cost = COALESCE((SELECT cost_price FROM products WHERE products.id = order_items.product_id), unit_cost),
+             line_cost = ROUND(qty * COALESCE((SELECT cost_price FROM products WHERE products.id = order_items.product_id), unit_cost), 2)
+         WHERE order_id IN (SELECT id FROM orders WHERE shift_id = ? AND status IN ('completed', 'partially_returned'))`,
+        [sId]
+      );
+      // Recompute orders.total_cost & orders.profit
+      this.db.run(
+        `UPDATE orders
+         SET total_cost = COALESCE((SELECT ROUND(SUM(line_cost), 2) FROM order_items WHERE order_items.order_id = orders.id), 0),
+             profit = ROUND(total - COALESCE((SELECT ROUND(SUM(line_cost), 2) FROM order_items WHERE order_items.order_id = orders.id), 0), 2)
+         WHERE shift_id = ? AND status IN ('completed', 'partially_returned')`,
+        [sId]
+      );
+      return sId;
+    });
     this.persist();
     return this.computeShiftSummary(shiftId);
   }
 
   closeActiveShift(input: CloseShiftInput): { closedShift: Record<string, unknown>; newShift: Record<string, unknown> } {
-    const shiftId = this.ensureOpenShift();
-    const summary = this.computeShiftSummary(shiftId);
-    const closedAt = nowIsoLocal();
-    const counted = roundMoney(Math.max(0, Number(input.closing_cash_counted ?? summary.expected_cash)));
-    const expected = Number(summary.expected_cash || 0);
-    const diff = roundMoney(counted - expected);
+    const { finalSnapshot, newShiftId } = this.inTransaction(() => {
+      const shiftId = this.ensureOpenShift();
+      const summary = this.computeShiftSummary(shiftId);
+      const closedAt = nowIsoLocal();
+      const counted = roundMoney(Math.max(0, Number(input.closing_cash_counted ?? summary.expected_cash)));
+      const expected = Number(summary.expected_cash || 0);
+      const diff = roundMoney(counted - expected);
 
-    const finalSnapshot = {
-      ...summary,
-      closed_at: closedAt,
-      closed_by: input.closed_by || 'المدير',
-      closing_cash_counted: counted,
-      cash_difference: diff,
-      notes: input.notes || '',
-    };
+      const snapshot = {
+        ...summary,
+        closed_at: closedAt,
+        closed_by: input.closed_by || 'المدير',
+        closing_cash_counted: counted,
+        cash_difference: diff,
+        notes: input.notes || '',
+      };
 
-    this.db.run(
-      `UPDATE shifts SET
-        closed_at = ?, closed_by = ?, closing_cash_counted = ?,
-        expected_cash = ?, cash_difference = ?,
-        total_sales = ?, total_cost = ?, total_expenses = ?, cash_expenses = ?,
-        total_discounts = ?, cash_sales = ?, card_sales = ?, credit_sales = ?,
-        debt_payments_cash = ?, debt_payments_card = ?, net_profit = ?,
-        orders_count = ?, voided_count = ?, notes = ?, snapshot_json = ?
-      WHERE id = ?`,
-      [
-        closedAt,
-        finalSnapshot.closed_by,
-        counted,
-        expected,
-        diff,
-        Number(summary.total_sales),
-        Number(summary.total_cost),
-        Number(summary.total_expenses),
-        Number(summary.cash_expenses),
-        Number(summary.total_discounts),
-        Number(summary.cash_sales),
-        Number(summary.card_sales),
-        Number(summary.credit_sales),
-        Number(summary.debt_payments_cash),
-        Number(summary.debt_payments_card),
-        Number(summary.net_profit),
-        Number(summary.orders_count),
-        Number(summary.voided_count),
-        finalSnapshot.notes,
-        JSON.stringify(finalSnapshot),
-        shiftId,
-      ]
-    );
+      this.db.run(
+        `UPDATE shifts SET
+          closed_at = ?, closed_by = ?, closing_cash_counted = ?,
+          expected_cash = ?, cash_difference = ?,
+          total_sales = ?, total_cost = ?, total_expenses = ?, cash_expenses = ?,
+          total_discounts = ?, cash_sales = ?, card_sales = ?, credit_sales = ?,
+          debt_payments_cash = ?, debt_payments_card = ?, net_profit = ?,
+          orders_count = ?, voided_count = ?, notes = ?, snapshot_json = ?
+        WHERE id = ?`,
+        [
+          closedAt,
+          snapshot.closed_by,
+          counted,
+          expected,
+          diff,
+          Number(summary.total_sales),
+          Number(summary.total_cost),
+          Number(summary.total_expenses),
+          Number(summary.cash_expenses),
+          Number(summary.total_discounts),
+          Number(summary.cash_sales),
+          Number(summary.card_sales),
+          Number(summary.credit_sales),
+          Number(summary.debt_payments_cash),
+          Number(summary.debt_payments_card),
+          Number(summary.net_profit),
+          Number(summary.orders_count),
+          Number(summary.voided_count),
+          snapshot.notes,
+          JSON.stringify(snapshot),
+          shiftId,
+        ]
+      );
 
-    // Open fresh shift for the next day/period
-    const nextOpening = roundMoney(Math.max(0, Number(input.next_opening_cash || 0)));
-    const newShiftId = this.run('INSERT INTO shifts (opened_at, opened_by, opening_cash) VALUES (?, ?, ?)', [
-      nowIsoLocal(),
-      input.closed_by || 'المدير',
-      nextOpening,
-    ]);
+      // Open fresh shift for the next day/period
+      const nextOpening = roundMoney(Math.max(0, Number(input.next_opening_cash || 0)));
+      const openedId = this.run('INSERT INTO shifts (opened_at, opened_by, opening_cash) VALUES (?, ?, ?)', [
+        nowIsoLocal(),
+        input.closed_by || 'المدير',
+        nextOpening,
+      ]);
+
+      return { finalSnapshot: snapshot, newShiftId: openedId };
+    });
 
     this.persist();
     return {
@@ -2337,12 +2582,23 @@ export class CafeDatabase {
       `SELECT
         substr(created_at, 1, 10) as date,
         COUNT(*) as orders,
-        ROUND(SUM(total), 2) as sales,
-        ROUND(SUM(total_cost), 2) as cost
+        SUM(total) as sales,
+        SUM(total_cost) as cost
        FROM orders
-       WHERE status = 'completed' AND created_at >= ? AND created_at <= ?
+       WHERE status IN ('completed', 'partially_returned', 'returned') AND created_at >= ? AND created_at <= ?
        GROUP BY substr(created_at, 1, 10)
        ORDER BY date ASC`,
+      [from, to]
+    );
+
+    const dailyReturns = this.all<Record<string, unknown>>(
+      `SELECT
+        substr(created_at, 1, 10) as date,
+        SUM(total_refund) as refund,
+        SUM(total_cost_refund) as cost_refund
+       FROM returns
+       WHERE created_at >= ? AND created_at <= ?
+       GROUP BY substr(created_at, 1, 10)`,
       [from, to]
     );
 
@@ -2360,9 +2616,11 @@ export class CafeDatabase {
     for (const e of dailyExpenses) {
       expMap.set(String(e.date), Number(e.expenses || 0));
     }
+    const retDayMap = new Map(dailyReturns.map((r) => [String(r.date), r]));
 
     const allDates = new Set<string>([
       ...dailyOrders.map((d) => String(d.date)),
+      ...dailyReturns.map((r) => String(r.date)),
       ...dailyExpenses.map((e) => String(e.date)),
     ]);
     const orderMap = new Map(dailyOrders.map((d) => [String(d.date), d]));
@@ -2370,8 +2628,9 @@ export class CafeDatabase {
       .sort()
       .map((date) => {
         const o = orderMap.get(date);
-        const sales = roundMoney(Number(o?.sales || 0));
-        const cost = roundMoney(Number(o?.cost || 0));
+        const r = retDayMap.get(date);
+        const sales = roundMoney(Number(o?.sales || 0) - Number(r?.refund || 0));
+        const cost = roundMoney(Math.max(0, Number(o?.cost || 0) - Number(r?.cost_refund || 0)));
         const expenses = roundMoney(expMap.get(date) || 0);
         return {
           date,
@@ -2387,45 +2646,40 @@ export class CafeDatabase {
       `SELECT
         CAST(substr(created_at, 12, 2) AS INTEGER) as hour,
         COUNT(*) as orders,
-        ROUND(SUM(total), 2) as sales
+        SUM(total) as sales
        FROM orders
-       WHERE status = 'completed' AND created_at >= ? AND created_at <= ?
+       WHERE status IN ('completed', 'partially_returned', 'returned') AND created_at >= ? AND created_at <= ?
        GROUP BY CAST(substr(created_at, 12, 2) AS INTEGER)
        ORDER BY hour ASC`,
       [from, to]
     );
 
-    const categories = this.all<Record<string, unknown>>(
+    const hourlyReturns = this.all<Record<string, unknown>>(
       `SELECT
-        oi.category_id,
-        COALESCE(NULLIF(oi.category_name, ''), 'أخرى') as category_name,
-        SUM(oi.qty) as qty,
-        ROUND(SUM(oi.line_total), 2) as revenue,
-        ROUND(SUM(oi.line_cost), 2) as cost,
-        ROUND(SUM(oi.line_total - oi.line_cost), 2) as profit
-       FROM order_items oi
-       JOIN orders o ON o.id = oi.order_id
-       WHERE o.status = 'completed' AND o.created_at >= ? AND o.created_at <= ?
-       GROUP BY oi.category_id, oi.category_name
-       ORDER BY revenue DESC`,
+        CAST(substr(created_at, 12, 2) AS INTEGER) as hour,
+        SUM(total_refund) as refund
+       FROM returns
+       WHERE created_at >= ? AND created_at <= ?
+       GROUP BY CAST(substr(created_at, 12, 2) AS INTEGER)`,
       [from, to]
     );
+    const retHourMap = new Map(hourlyReturns.map((h) => [Number(h.hour), Number(h.refund || 0)]));
+    const hourlyOrderMap = new Map(hourlyRaw.map((h) => [Number(h.hour), h]));
+    const allHours = Array.from(new Set([...hourlyOrderMap.keys(), ...retHourMap.keys()])).sort((a, b) => a - b);
+    const hourlySeries = allHours.map((hour) => {
+      const o = hourlyOrderMap.get(hour);
+      const ret = retHourMap.get(hour) || 0;
+      return {
+        hour,
+        orders: Number(o?.orders || 0),
+        sales: roundMoney(Number(o?.sales || 0) - ret),
+      };
+    });
 
-    const topProducts = this.all<Record<string, unknown>>(
-      `SELECT
-        oi.product_id,
-        oi.product_name,
-        COALESCE(NULLIF(oi.category_name, ''), 'أخرى') as category_name,
-        SUM(oi.qty) as qty,
-        ROUND(SUM(oi.line_total), 2) as revenue,
-        ROUND(SUM(oi.line_cost), 2) as cost,
-        ROUND(SUM(oi.line_total - oi.line_cost), 2) as profit
-       FROM order_items oi
-       JOIN orders o ON o.id = oi.order_id
-       WHERE o.status = 'completed' AND o.created_at >= ? AND o.created_at <= ?
-       GROUP BY oi.product_id, oi.product_name
-       ORDER BY qty DESC, revenue DESC
-       LIMIT 15`,
+    const { categories, topProducts } = this.computeCategoryAndProductBreakdowns(
+      'o.created_at >= ? AND o.created_at <= ?',
+      [from, to],
+      'r.created_at >= ? AND r.created_at <= ?',
       [from, to]
     );
 
@@ -2450,11 +2704,7 @@ export class CafeDatabase {
       card_sales: roundMoney(Number(agg.card_sales || 0) - Number(retAgg.card_returns || 0)),
       credit_sales: roundMoney(Number(agg.credit_sales || 0) - Number(retAgg.credit_returns || 0)),
       daily_series: dailySeries,
-      hourly_series: hourlyRaw.map((h) => ({
-        hour: Number(h.hour),
-        orders: Number(h.orders),
-        sales: roundMoney(Number(h.sales)),
-      })),
+      hourly_series: hourlySeries,
       categories,
       top_products: topProducts,
     };
@@ -2500,7 +2750,13 @@ export class CafeDatabase {
           o.total_cost,
           o.profit,
           payLabel(String(o.payment_method)),
-          o.status === 'completed' ? 'مكتملة' : 'ملغاة',
+          o.status === 'completed'
+            ? 'مكتملة'
+            : o.status === 'partially_returned'
+              ? 'مرتجع جزئي'
+              : o.status === 'returned'
+                ? 'مرتجع كامل'
+                : 'ملغاة',
           o.cashier_name,
         ]
           .map(esc)
@@ -2521,28 +2777,52 @@ export class CafeDatabase {
       throw new Error('ملف النسخة الاحتياطية غير موجود');
     }
     const buf = fs.readFileSync(sourcePath);
-    // Validate SQLite file before replacing
-    const testDb = new this.SQL.Database(buf);
+
+    // Validate SQLite integrity, required tables, schema & migrations on an isolated temp DB BEFORE touching live DB
+    const tempDb = new this.SQL.Database(buf);
+    const prevDb = this.db;
+    let migratedBytes: Buffer;
     try {
-      const check = testDb.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='products'");
-      if (!check.length) {
-        throw new Error('الملف المحدد ليس نسخة احتياطية صالحة لمنظومة كافي الخط');
+      const integrity = tempDb.exec('PRAGMA integrity_check');
+      const integrityResult = String(integrity?.[0]?.values?.[0]?.[0] || '').toLowerCase();
+      if (integrityResult !== 'ok') {
+        throw new Error('ملف النسخة الاحتياطية تالف ولم يجتز فحص السلامة');
       }
-    } finally {
-      testDb.close();
+
+      const tablesRes = tempDb.exec(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('products', 'categories', 'orders', 'shifts', 'settings')"
+      );
+      const foundTables = new Set((tablesRes?.[0]?.values || []).map((row) => String(row[0])));
+      for (const reqTable of ['products', 'categories', 'orders', 'shifts', 'settings']) {
+        if (!foundTables.has(reqTable)) {
+          throw new Error('الملف المحدد ليس نسخة احتياطية صالحة لمنظومة كافي الخط');
+        }
+      }
+
+      // Run schema creation, migrations, defaults & open shift check inside temp DB before replacing live DB
+      this.db = tempDb;
+      this.createSchema();
+      this.migrateSchema();
+      this.seedDefaults();
+      this.ensureOpenShift();
+      migratedBytes = Buffer.from(tempDb.export());
+    } catch (err) {
+      this.db = prevDb;
+      tempDb.close();
+      throw err;
     }
 
-    // Backup current DB before restore
-    const preRestore = path.join(this.ctx.backupsDir, `pre-restore-${Date.now()}.sqlite`);
+    // Save both a .bak safety copy next to the live DB and a timestamped copy in backupsDir
     if (fs.existsSync(this.ctx.dbPath)) {
+      fs.copyFileSync(this.ctx.dbPath, `${this.ctx.dbPath}.bak`);
+      const preRestore = path.join(this.ctx.backupsDir, `pre-restore-${Date.now()}.sqlite`);
       fs.copyFileSync(this.ctx.dbPath, preRestore);
     }
 
-    this.db.close();
-    fs.copyFileSync(sourcePath, this.ctx.dbPath);
-    this.db = new this.SQL.Database(buf);
-    this.createSchema();
-    this.ensureOpenShift();
-    this.persist();
+    // Atomically write migrated backup to disk, then close previous DB handle
+    const tmpPath = `${this.ctx.dbPath}.tmp`;
+    fs.writeFileSync(tmpPath, migratedBytes);
+    fs.renameSync(tmpPath, this.ctx.dbPath);
+    prevDb.close();
   }
 }

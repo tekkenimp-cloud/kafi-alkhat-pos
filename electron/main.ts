@@ -1,12 +1,13 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import fs from 'fs';
 import path from 'path';
-import { CafeDatabase, UserPermissionsMap } from './db/database';
+import { CafeDatabase, todayDateStr, UserPermissionsMap } from './db/database';
 import {
   buildCustomerReceiptHtml,
   buildKitchenTicketHtml,
   buildReturnReceiptHtml,
   buildShiftClosingHtml,
+  buildTestReceiptHtml,
   buildWorkerShiftSlipHtml,
 } from './services/printTemplates';
 import {
@@ -33,6 +34,38 @@ interface SessionUser {
 let mainWindow: BrowserWindow | null = null;
 let db: CafeDatabase;
 let currentSessionUser: SessionUser | null = null;
+
+const authAttemptTracker = new Map<string, { failures: number; lockedUntil: number }>();
+const MAX_AUTH_ATTEMPTS = 5;
+const AUTH_LOCKOUT_MS = 60_000;
+
+function assertNotRateLimited(key: string, maxAttempts = MAX_AUTH_ATTEMPTS): void {
+  const rec = authAttemptTracker.get(key);
+  if (!rec) return;
+  if (rec.lockedUntil > Date.now()) {
+    const secs = Math.max(1, Math.ceil((rec.lockedUntil - Date.now()) / 1000));
+    throw new Error(`تم تجاوز عدد المحاولات المسموح به — يرجى الانتظار ${secs} ثانية ثم المحاولة مجداً`);
+  }
+  if (rec.failures >= maxAttempts) {
+    authAttemptTracker.delete(key);
+  }
+}
+
+function recordAuthFailure(key: string, maxAttempts = MAX_AUTH_ATTEMPTS): void {
+  const now = Date.now();
+  const prev = authAttemptTracker.get(key);
+  const base = prev && prev.lockedUntil <= now ? prev.failures : 0;
+  const failures = base + 1;
+  if (failures >= maxAttempts) {
+    authAttemptTracker.set(key, { failures: 0, lockedUntil: now + AUTH_LOCKOUT_MS });
+  } else {
+    authAttemptTracker.set(key, { failures, lockedUntil: 0 });
+  }
+}
+
+function clearAuthFailures(key: string): void {
+  authAttemptTracker.delete(key);
+}
 
 function refreshCurrentSession(): SessionUser | null {
   if (!currentSessionUser) return null;
@@ -124,6 +157,7 @@ async function renderHtmlInHiddenWindow<T>(
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
     },
   });
   try {
@@ -135,6 +169,44 @@ async function renderHtmlInHiddenWindow<T>(
       printWin.close();
     }
   }
+}
+
+async function printHtmlThermal(
+  html: string,
+  settings: Record<string, unknown>,
+  opts?: { kind?: 'receipt' | 'kitchen'; overridePrinter?: string; overrideSilent?: boolean }
+): Promise<void> {
+  const kind = opts?.kind || 'receipt';
+  const configuredPrinter =
+    opts?.overridePrinter !== undefined
+      ? opts.overridePrinter
+      : kind === 'kitchen'
+        ? String(settings.kitchen_printer || settings.receipt_printer || '')
+        : String(settings.receipt_printer || '');
+  const silent = opts?.overrideSilent !== undefined ? opts.overrideSilent : settings.silent_print !== false;
+
+  const printOpts: Electron.WebContentsPrintOptions = {
+    silent,
+    printBackground: true,
+    margins: { marginType: 'none' },
+  };
+  if (configuredPrinter.trim()) {
+    printOpts.deviceName = configuredPrinter.trim();
+  }
+
+  await renderHtmlInHiddenWindow(
+    html,
+    (win) =>
+      new Promise<void>((resolve, reject) => {
+        win.webContents.print(printOpts, (success, reason) => {
+          if (!success && reason !== 'cancelled') {
+            reject(new Error(reason || 'تعذر الاتصال بالطابعة — تأكد من توصيلها وتشغيلها'));
+          } else {
+            resolve();
+          }
+        });
+      })
+  );
 }
 
 function registerIpcHandlers(): void {
@@ -181,15 +253,27 @@ function registerIpcHandlers(): void {
   handle('auth:publicUsers', () => db.listPublicUsers());
 
   handle('auth:login', (phone: string, pin: string) => {
-    const user = db.loginUser(phone, pin) as unknown as SessionUser;
-    currentSessionUser = user;
-    return user;
+    const cleanKey = `login:${String(phone || '').replace(/[^\d+]/g, '').trim() || 'empty'}`;
+    assertNotRateLimited(cleanKey);
+    assertNotRateLimited('login:global', 15);
+    try {
+      const user = db.loginUser(phone, pin) as unknown as SessionUser;
+      clearAuthFailures(cleanKey);
+      clearAuthFailures('login:global');
+      currentSessionUser = user;
+      return user;
+    } catch (err) {
+      recordAuthFailure(cleanKey);
+      recordAuthFailure('login:global', 15);
+      throw err;
+    }
   });
 
   handle('auth:registerWorker', (input: Parameters<CafeDatabase['registerWorkerAccount']>[0]) => {
-    const user = db.registerWorkerAccount(input) as unknown as SessionUser;
-    currentSessionUser = user;
-    return user;
+    assertNotRateLimited('register:global');
+    recordAuthFailure('register:global');
+    // Self-registered workers are created inactive (pending admin approval) and never auto-logged in
+    return db.registerWorkerAccount(input);
   });
 
   handle('auth:logout', () => {
@@ -209,7 +293,18 @@ function registerIpcHandlers(): void {
     requireAdmin();
     return db.listUsers();
   });
-  handle('users:verifyPin', (pin: string) => db.verifyPin(pin));
+  handle('users:verifyPin', (pin: string) => {
+    const user = requireAuth();
+    const rateKey = `verifyPin:${user.id}`;
+    assertNotRateLimited(rateKey);
+    const matched = db.verifyPin(pin);
+    if (!matched) {
+      recordAuthFailure(rateKey);
+      return null;
+    }
+    clearAuthFailures(rateKey);
+    return matched;
+  });
   handle('users:save', (u: Parameters<CafeDatabase['saveUser']>[0]) => {
     requireAdmin();
     return db.saveUser(u);
@@ -319,7 +414,18 @@ function registerIpcHandlers(): void {
   });
 
   handle('orders:void', (id: number, reason: string) => {
-    requirePermission('can_refund');
+    const user = requirePermission('can_refund');
+    const order = db.getOrder(id);
+    if (!order) throw new Error('الفاتورة غير موجودة');
+    if (user.role !== 'admin') {
+      if (Number(order.cashier_id) !== user.id) {
+        throw new Error('يمكنك إلغاء الفواتير الصادرة من حسابك فقط — لإلغاء فاتورة موظف آخر راجع المدير');
+      }
+      const activeShift = db.getActiveShiftSummary();
+      if (Number(order.shift_id) !== Number(activeShift.id)) {
+        throw new Error('يمكنك إلغاء فواتير الوردية المفتوحة الحالية فقط — راجع المدير');
+      }
+    }
     return db.voidOrder(id, reason);
   });
 
@@ -437,22 +543,42 @@ function registerIpcHandlers(): void {
   });
 
   // ==================== PRINTING ====================
+  handle('print:listPrinters', async () => {
+    requireAuth();
+    if (!mainWindow || mainWindow.isDestroyed()) return [];
+    const printers = await mainWindow.webContents.getPrintersAsync();
+    return printers.map((p) => ({
+      name: p.name,
+      displayName: p.displayName || p.name,
+      isDefault: Boolean(p.isDefault),
+    }));
+  });
+
+  handle('print:test', async (opts?: { deviceName?: string; receiptWidth?: string; silent?: boolean }) => {
+    requireAdmin();
+    const settings = db.getSettings();
+    const effectiveSettings = {
+      ...settings,
+      receipt_width: opts?.receiptWidth === '58mm' ? '58mm' : opts?.receiptWidth === '80mm' ? '80mm' : settings.receipt_width,
+    };
+    const targetPrinter =
+      opts?.deviceName !== undefined ? opts.deviceName : String(settings.receipt_printer || '');
+    const html = buildTestReceiptHtml(effectiveSettings, targetPrinter);
+    await printHtmlThermal(html, effectiveSettings, {
+      kind: 'receipt',
+      overridePrinter: targetPrinter,
+      overrideSilent: opts?.silent,
+    });
+    return { printed: true };
+  });
+
   handle('print:receipt', async (orderId: number) => {
     requireAuth();
     const order = db.getOrder(orderId);
     if (!order) throw new Error('الفاتورة غير موجودة');
     const settings = db.getSettings();
     const html = buildCustomerReceiptHtml(order, settings);
-    await renderHtmlInHiddenWindow(
-      html,
-      (win) =>
-        new Promise<void>((resolve, reject) => {
-          win.webContents.print({ silent: false, printBackground: true }, (success, reason) => {
-            if (!success && reason !== 'cancelled') reject(new Error(reason));
-            else resolve();
-          });
-        })
-    );
+    await printHtmlThermal(html, settings, { kind: 'receipt' });
     return { printed: true };
   });
 
@@ -462,16 +588,7 @@ function registerIpcHandlers(): void {
     if (!ret) throw new Error('إيصال الاسترجاع غير موجود');
     const settings = db.getSettings();
     const html = buildReturnReceiptHtml(ret, settings);
-    await renderHtmlInHiddenWindow(
-      html,
-      (win) =>
-        new Promise<void>((resolve, reject) => {
-          win.webContents.print({ silent: false, printBackground: true }, (success, reason) => {
-            if (!success && reason !== 'cancelled') reject(new Error(reason));
-            else resolve();
-          });
-        })
-    );
+    await printHtmlThermal(html, settings, { kind: 'receipt' });
     return { printed: true };
   });
 
@@ -481,16 +598,7 @@ function registerIpcHandlers(): void {
     const movement = db.getMovementSummary({ cashier_id: targetId });
     const settings = db.getSettings();
     const html = buildWorkerShiftSlipHtml(movement, settings);
-    await renderHtmlInHiddenWindow(
-      html,
-      (win) =>
-        new Promise<void>((resolve, reject) => {
-          win.webContents.print({ silent: false, printBackground: true }, (success, reason) => {
-            if (!success && reason !== 'cancelled') reject(new Error(reason));
-            else resolve();
-          });
-        })
-    );
+    await printHtmlThermal(html, settings, { kind: 'receipt' });
     return { printed: true };
   });
 
@@ -498,16 +606,7 @@ function registerIpcHandlers(): void {
     requireAuth();
     const settings = db.getSettings();
     const html = buildKitchenTicketHtml(payload, settings);
-    await renderHtmlInHiddenWindow(
-      html,
-      (win) =>
-        new Promise<void>((resolve, reject) => {
-          win.webContents.print({ silent: false, printBackground: true }, (success, reason) => {
-            if (!success && reason !== 'cancelled') reject(new Error(reason));
-            else resolve();
-          });
-        })
-    );
+    await printHtmlThermal(html, settings, { kind: 'kitchen' });
     return { printed: true };
   });
 
@@ -551,7 +650,7 @@ function registerIpcHandlers(): void {
   // ==================== BACKUP & RESTORE (ADMIN ONLY) ====================
   handle('backup:save', async () => {
     requireAdmin();
-    const date = new Date().toISOString().slice(0, 10);
+    const date = todayDateStr();
     const { canceled, filePath } = await dialog.showSaveDialog(mainWindow!, {
       title: 'حفظ نسخة احتياطية لقاعدة بيانات كافي الخط',
       defaultPath: `نسخة-احتياطية-كافي-الخط-${date}.sqlite`,

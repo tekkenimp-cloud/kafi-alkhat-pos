@@ -76,6 +76,9 @@ contextBridge.exposeInMainWorld('kafiApi', {
   exportOrdersCsv: (from: string, to: string) => invoke('analytics:exportCsv', from, to),
 
   // Printing & PDF
+  listPrinters: () => invoke('print:listPrinters'),
+  testPrint: (opts?: { deviceName?: string; receiptWidth?: string; silent?: boolean }) =>
+    invoke('print:test', opts),
   printReceipt: (orderId: number) => invoke('print:receipt', orderId),
   printReturnReceipt: (returnId: number) => invoke('print:returnReceipt', returnId),
   printWorkerShiftSlip: (cashierId?: number | null) => invoke('print:workerShiftSlip', cashierId),

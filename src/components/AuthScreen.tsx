@@ -45,6 +45,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ cafeName, onAuthenticate
   const [activeField, setActiveField] = useState<ActiveField>('loginPin');
 
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -68,6 +69,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ cafeName, onAuthenticate
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setNotice('');
     if (!loginPhone.trim()) {
       setError('يرجى إدخال رقم الهاتف أو اختيار حسابك من القائمة');
       return;
@@ -90,6 +92,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ cafeName, onAuthenticate
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setNotice('');
     if (!regName.trim() || regName.trim().length < 2) {
       setError('يرجى كتابة اسم العامل الكامل');
       return;
@@ -113,6 +116,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ cafeName, onAuthenticate
         phone: regPhone.trim(),
         pin: regPin.trim(),
       });
+      if (!user.active) {
+        setLoginPhone(user.phone || regPhone.trim());
+        setRegName('');
+        setRegPhone('');
+        setRegPin('');
+        setRegPinConfirm('');
+        setMode('login');
+        setActiveField('loginPin');
+        setNotice('تم إرسال طلب إنشاء الحساب بنجاح — بانتظار موافقة وتفعيل مدير الكافي من الإعدادات');
+        return;
+      }
       onAuthenticated(user);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'تعذر إنشاء الحساب');
@@ -246,6 +260,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ cafeName, onAuthenticate
               <span>إنشاء حساب عامل</span>
             </button>
           </div>
+
+          {notice && (
+            <div className="flex items-center gap-2 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-extrabold">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{notice}</span>
+            </div>
+          )}
 
           {error && (
             <div className="flex items-center gap-2 p-3 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 text-xs font-extrabold">

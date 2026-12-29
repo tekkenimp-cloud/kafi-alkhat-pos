@@ -11,6 +11,7 @@ const {
   buildKitchenTicketHtml,
   buildReturnReceiptHtml,
   buildShiftClosingHtml,
+  buildTestReceiptHtml,
 } = require('../dist-electron/services/printTemplates.js');
 
 async function main() {
@@ -248,16 +249,25 @@ async function main() {
     // Wrong PIN must throw
     assert.throws(() => db.loginUser('0910000000', '9999'));
 
-    // Self-register worker with phone + PIN -> defaults to Sell + Movement + Refund ONLY!
+    // Self-register worker with phone + PIN -> starts pending admin approval (active = false)
     const worker1 = db.registerWorkerAccount({ name: 'سالم العامل', phone: '0925551122', pin: '4356' });
     assert.equal(worker1.role, 'cashier');
     assert.equal(worker1.phone, '0925551122');
+    assert.equal(worker1.active, false);
+    assert.equal('pin' in worker1, false, 'User objects must never expose pin');
     assert.equal(worker1.permissions.can_sell, true);
     assert.equal(worker1.permissions.can_view_movement, true);
     assert.equal(worker1.permissions.can_refund, true);
     assert.equal(worker1.permissions.can_view_closing, false);
     assert.equal(worker1.permissions.can_view_products, false);
     assert.equal(worker1.permissions.can_view_expenses, false);
+
+    // Pending worker cannot log in until approved/activated by admin
+    assert.throws(() => db.loginUser('0925551122', '4356'));
+
+    // Admin activates worker1 without resetting their PIN
+    db.saveUser({ id: worker1.id, name: worker1.name, phone: worker1.phone, role: 'cashier', active: true });
+    assert.equal(db.listUsers().every((u) => !('pin' in u)), true, 'listUsers must never expose pin');
 
     // Manager toggles a permission on worker1
     const updatedWorker = db.updateUserPermissions(worker1.id, { can_view_expenses: true });
@@ -338,23 +348,91 @@ async function main() {
     assert.equal(mov.net_cash, 24);
 
     // Verify Active Shift Closing deducts the 15 LYD return from total_sales & worker cash!
+    // Also verify categories/top_products & analytics include partially_returned orders net of returns
     const activeShiftAfterWorker = db.getActiveShiftSummary();
     assert.equal(activeShiftAfterWorker.total_sales, 24);
     assert.equal(activeShiftAfterWorker.total_returns, 15);
+    const catSum = activeShiftAfterWorker.categories.reduce((s, c) => s + Number(c.revenue), 0);
+    assert.equal(catSum, 24, 'Shift categories breakdown must match net total_sales for partially_returned orders');
     const workerRow = activeShiftAfterWorker.cashiers.find((c) => c.cashier_phone === '0925551122');
     assert.ok(workerRow, 'Expected worker row in shift cashiers breakdown');
     assert.equal(workerRow.net_cash, 24);
 
-    // 17. Verify Automatic Upgrade Migration of old default admin PIN '1234' -> '1345'
+    // 17. Verify security & integrity invariants:
+    // a) Cannot void a partially_returned order
+    assert.throws(() => db.voidOrder(workerSale.id, 'محاولة إلغاء بعد الاسترجاع'));
+    // b) Cannot void an order from a closed shift
+    assert.throws(() => db.voidOrder(cashOrder.id, 'محاولة إلغاء وردية مغلقة'));
+    // c) createOrder uses authoritative server-side price, rejects qty <= 0, and rejects stock overdraft
+    const priceTamperOrder = db.createOrder({
+      order_type: 'takeaway',
+      payment_method: 'cash',
+      items: [
+        {
+          product_id: makiata.id,
+          product_name: makiata.name,
+          category_id: makiata.category_id,
+          category_name: 'المشروبات الساخنة',
+          qty: 1,
+          unit_price: 0.01,
+          unit_cost: 0,
+        },
+      ],
+    });
+    assert.equal(priceTamperOrder.total, 3, 'Server must ignore client unit_price and use products.price');
+    assert.throws(() =>
+      db.createOrder({
+        order_type: 'takeaway',
+        payment_method: 'cash',
+        items: [{ product_id: makiata.id, product_name: makiata.name, category_id: makiata.category_id, category_name: '', qty: -2, unit_price: 3, unit_cost: 0 }],
+      })
+    );
+    assert.throws(() =>
+      db.createOrder({
+        order_type: 'takeaway',
+        payment_method: 'cash',
+        items: [{ product_id: newSweet.id, product_name: newSweet.name, category_id: 'sweets', category_name: 'حلو', qty: 99, unit_price: 15, unit_cost: 8 }],
+      })
+    );
+
+    // d) Analytics daily_series and categories include partially_returned orders net of returns
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const analytics = db.getAnalytics('2020-01-01', '2030-12-31');
+    const dailyTotal = analytics.daily_series.reduce((s, d) => s + Number(d.sales), 0);
+    assert.equal(dailyTotal, analytics.total_sales, `Daily series (${dailyTotal}) must match total_sales (${analytics.total_sales}) for ${todayIso}`);
+
+    // e) Restore rejects corrupt file without harming live DB
+    const badBackup = path.join(tmpDir, 'corrupt.sqlite');
+    fs.writeFileSync(badBackup, 'not a sqlite file');
+    await assert.rejects(() => db.restoreFromFile(badBackup));
+
+    // 19. Verify Printer Settings & Test Receipt HTML (v1.2.2)
+    const updatedPrintSettings = db.updateSettings({
+      receipt_printer: 'XP-80C',
+      kitchen_printer: 'XP-80C-Kitchen',
+      silent_print: true,
+    });
+    assert.equal(updatedPrintSettings.receipt_printer, 'XP-80C');
+    assert.equal(updatedPrintSettings.kitchen_printer, 'XP-80C-Kitchen');
+    assert.equal(updatedPrintSettings.silent_print, true);
+    const testHtml = buildTestReceiptHtml(updatedPrintSettings, 'XP-80C');
+    assert.ok(testHtml.includes('اختبار الطابعة ناجح') && testHtml.includes('XP-80C'));
+
+    // 18. Verify Automatic Upgrade Migration of old default admin PIN '1234' -> '1345'
+    //     and preservation of custom admin/worker PINs across scrypt upgrade
+    const customWorker = db.saveUser({ name: 'عامل مخصص', phone: '0917778899', role: 'cashier', pin: '7890', active: true });
+    assert.ok(customWorker.id);
     db.saveUser({ id: adminLogin.id, name: adminLogin.name, phone: '0910000000', role: 'admin', pin: '1234', active: true });
     db.close();
     const dbUpgraded = new CafeDatabase(tmpDir);
     await dbUpgraded.init();
     const migratedAdmin = dbUpgraded.loginUser('0910000000', '1345');
     assert.equal(migratedAdmin.role, 'admin', 'Old default PIN 1234 must auto-migrate to 1345!');
+    const customLogin = dbUpgraded.loginUser('0917778899', '7890');
+    assert.equal(customLogin.id, customWorker.id, 'Custom PIN must remain unchanged after migration!');
     dbUpgraded.close();
 
-    console.log('✅ ALL 17 VERIFICATION CHECKS PASSED (including v1.2.0 Returns, Movement, Permissions & 1234->1345 Migration)!');
+    console.log('✅ ALL 19 VERIFICATION CHECKS PASSED (including v1.2.2 Printer Settings, Silent Print & Test Receipt)!');
   } finally {
     db.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

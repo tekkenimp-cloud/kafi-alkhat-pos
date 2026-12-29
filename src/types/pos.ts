@@ -4,6 +4,12 @@ export type DiscountType = 'fixed' | 'percent';
 export type ExpenseSource = 'drawer_cash' | 'external';
 export type UserRole = 'admin' | 'cashier';
 
+export interface PrinterDeviceInfo {
+  name: string;
+  displayName: string;
+  isDefault: boolean;
+}
+
 export interface AppSettings {
   cafe_name: string;
   cafe_phone: string;
@@ -11,6 +17,9 @@ export interface AppSettings {
   receipt_footer: string;
   currency: string;
   receipt_width: '80mm' | '58mm';
+  receipt_printer: string;
+  kitchen_printer: string;
+  silent_print: boolean;
   auto_print_receipt: boolean;
   auto_print_kitchen: boolean;
   tables_count: number;
@@ -36,7 +45,6 @@ export interface UserAccount {
   name: string;
   phone: string;
   role: UserRole;
-  pin?: string;
   active: boolean;
   permissions: UserPermissions;
   created_at: string;

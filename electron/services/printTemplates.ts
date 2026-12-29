@@ -430,3 +430,42 @@ export function buildWorkerShiftSlipHtml(
 </body>
 </html>`;
 }
+
+export function buildTestReceiptHtml(
+  settings: Record<string, unknown>,
+  printerName: string
+): string {
+  const width = settings.receipt_width === '58mm' ? '58mm' : '80mm';
+  const cafeName = String(settings.cafe_name || 'كافي الخط');
+  return `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<style>
+  @page { margin: 0; size: ${width} auto; }
+  body {
+    width: ${width};
+    margin: 0 auto;
+    padding: 10px 6px 16px;
+    font-family: 'Cairo', 'Segoe UI', Tahoma, sans-serif;
+    color: #000;
+    font-size: 12px;
+    text-align: center;
+  }
+  .brand { font-size: 18px; font-weight: 900; }
+  .box { border: 2px solid #000; padding: 8px; margin: 8px 0; font-weight: 800; }
+  .divider { border-top: 1px dashed #000; margin: 8px 0; }
+  .small { font-size: 11px; }
+</style>
+</head>
+<body>
+  <div class="brand">☕ ${esc(cafeName)}</div>
+  <div class="box">اختبار الطابعة ناجح ✓</div>
+  <div class="small">الطابعة: <strong>${esc(printerName || 'الطابعة الافتراضية للنظام')}</strong></div>
+  <div class="small">مقاس الورق: <strong>${esc(width)}</strong></div>
+  <div class="divider"></div>
+  <div class="small">${esc(new Date().toLocaleString('ar-LY'))}</div>
+  <div class="small" style="margin-top:6px;font-weight:700;">منظومة كافي الخط جاهزة للطباعة الفورية</div>
+</body>
+</html>`;
+}
